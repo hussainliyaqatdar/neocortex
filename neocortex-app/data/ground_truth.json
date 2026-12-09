@@ -1,0 +1,14 @@
+{
+  "period_days": 90,
+  "sessions": 20000,
+  "shipping_step_sessions": 4021,
+  "overall_abandonment_after_shipping": 0.2338,
+  "high_fee_sessions": 1005,
+  "high_fee_abandonment": 0.3761,
+  "new_customer_high_fee_abandonment": 0.5031,
+  "estimated_lost_orders_90d": 153.8,
+  "average_order_value": 69.94,
+  "estimated_lost_revenue_90d": 10758.0,
+  "shipping_cost_surprise_tickets": 240,
+  "note": "Counterfactual: high-fee sessions continue at the low-fee rate for the same customer type and device."
+}

@@ -1,0 +1,99 @@
+"""Runtime settings, read once from environment variables (and .env for local dev)."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, default))
+    except ValueError:
+        return default
+
+
+def _norm_db_url(url: str) -> str:
+    # Render hands out postgres:// or postgresql:// URLs. SQLAlchemy + psycopg3 needs the driver name.
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://"):]
+    if url.startswith("postgresql://"):
+        url = "postgresql+psycopg://" + url[len("postgresql://"):]
+    return url
+
+
+@dataclass(frozen=True)
+class Settings:
+    # --- model (Gemini through Google's OpenAI-compatible endpoint) ---
+    gemini_api_key: str = field(default_factory=lambda: os.getenv("GEMINI_API_KEY", ""))
+    llm_base_url: str = field(
+        default_factory=lambda: os.getenv(
+            "LLM_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"
+        )
+    )
+    llm_model: str = field(default_factory=lambda: os.getenv("LLM_MODEL", "gemini-3.8-flash"))
+    reasoning_effort: str = field(default_factory=lambda: os.getenv("LLM_REASONING_EFFORT", "low"))
+    # "auto": live when a key is set, otherwise the scripted demo model. Force with "live" or "fake".
+    llm_mode_setting: str = field(default_factory=lambda: os.getenv("LLM_MODE", "auto").lower())
+
+    # --- analytics data (the connector's source database) ---
+    data_database_url: str = field(
+        default_factory=lambda: _norm_db_url(
+            os.getenv("DATA_DATABASE_URL")
+            or os.getenv("DATABASE_URL")
+            or f"sqlite:///{(ROOT / 'data' / 'demo.db').as_posix()}"
+        )
+    )
+
+    # --- Granola (calls) ---
+    granola_api_key: str = field(default_factory=lambda: os.getenv("GRANOLA_API_KEY", ""))
+    granola_base_url: str = field(
+        default_factory=lambda: os.getenv("GRANOLA_BASE_URL", "https://public-api.granola.ai/v1")
+    )
+
+    # --- Langfuse Cloud ---
+    langfuse_public_key: str = field(default_factory=lambda: os.getenv("LANGFUSE_PUBLIC_KEY", ""))
+    langfuse_secret_key: str = field(default_factory=lambda: os.getenv("LANGFUSE_SECRET_KEY", ""))
+    langfuse_host: str = field(
+        default_factory=lambda: os.getenv("LANGFUSE_BASE_URL")
+        or os.getenv("LANGFUSE_HOST")
+        or "https://cloud.langfuse.com"
+    )
+
+    # --- safety rails for a public deployment ---
+    access_code: str = field(default_factory=lambda: os.getenv("ACCESS_CODE", ""))
+    max_runs_per_day: int = field(default_factory=lambda: _int("MAX_RUNS_PER_DAY", 30))
+    max_turns: int = field(default_factory=lambda: _int("MAX_TURNS", 24))
+    max_tool_calls: int = field(default_factory=lambda: _int("MAX_TOOL_CALLS", 30))
+    sql_max_rows: int = field(default_factory=lambda: _int("SQL_MAX_ROWS", 200))
+    sql_timeout_s: int = field(default_factory=lambda: _int("SQL_TIMEOUT_S", 10))
+
+    port: int = field(default_factory=lambda: _int("PORT", 8000))
+    runs_dir: Path = field(default_factory=lambda: Path(os.getenv("RUNS_DIR", str(ROOT / "runs"))))
+
+    @property
+    def llm_mode(self) -> str:
+        if self.llm_mode_setting in ("live", "fake"):
+            return self.llm_mode_setting
+        return "live" if self.gemini_api_key else "fake"
+
+    @property
+    def langfuse_enabled(self) -> bool:
+        return bool(self.langfuse_public_key and self.langfuse_secret_key)
+
+    @property
+    def granola_mode(self) -> str:
+        return "live" if self.granola_api_key else "fixture"
+
+    @property
+    def data_dialect(self) -> str:
+        return "postgres" if self.data_database_url.startswith("postgresql") else "sqlite"
+
+
+settings = Settings()

@@ -1,0 +1,954 @@
+[
+  {
+    "id": "not_iSirby6IIPcxsB",
+    "object": "note",
+    "title": "CS call with Aria Silva",
+    "owner": {
+      "name": "Marcus Lee",
+      "email": "marcus.lee@novacart.test"
+    },
+    "created_at": "2026-09-03T11:00:00Z",
+    "updated_at": "2026-09-03T11:00:00Z",
+    "deleted_at": null,
+    "web_url": "https://notes.granola.ai/d/fixture-1",
+    "attendees": [
+      {
+        "name": "Marcus Lee",
+        "email": "marcus.lee@novacart.test"
+      },
+      {
+        "name": "Aria Silva",
+        "email": "aria.silva190@example.test"
+      }
+    ],
+    "summary_text": "Customer reports surprise shipping cost at the last checkout step and nearly abandoned.",
+    "summary_markdown": "Customer reports surprise shipping cost at the last checkout step and nearly abandoned.",
+    "theme": "shipping",
+    "transcript": [
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Marcus Lee"
+        },
+        "text": "Thanks for joining, Aria Silva. What has your experience been like recently?",
+        "start_time": 0.0,
+        "end_time": 5.4
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Aria Silva"
+        },
+        "text": "I was ready to buy, but the shipping fee only showed up on the last step. $4.99 to my country. I almost closed the tab. If it had been on the cart page I would have decided faster.",
+        "start_time": 6.4,
+        "end_time": 19.3
+      },
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Marcus Lee"
+        },
+        "text": "That is helpful. Can I follow up by email to confirm the details?",
+        "start_time": 20.3,
+        "end_time": 24.9
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Aria Silva"
+        },
+        "text": "Sure, use aria.silva190@example.test or call me on (379) 203-7876.",
+        "start_time": 25.9,
+        "end_time": 30.6
+      }
+    ]
+  },
+  {
+    "id": "not_i83N9vHXnXZkVR",
+    "object": "note",
+    "title": "CS call with Ethan Kim",
+    "owner": {
+      "name": "Marcus Lee",
+      "email": "marcus.lee@novacart.test"
+    },
+    "created_at": "2026-11-04T11:00:00Z",
+    "updated_at": "2026-11-04T11:00:00Z",
+    "deleted_at": null,
+    "web_url": "https://notes.granola.ai/d/fixture-2",
+    "attendees": [
+      {
+        "name": "Marcus Lee",
+        "email": "marcus.lee@novacart.test"
+      },
+      {
+        "name": "Ethan Kim",
+        "email": "ethan.kim611@example.test"
+      }
+    ],
+    "summary_text": "Customer reports surprise shipping cost at the last checkout step and nearly abandoned.",
+    "summary_markdown": "Customer reports surprise shipping cost at the last checkout step and nearly abandoned.",
+    "theme": "shipping",
+    "transcript": [
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Marcus Lee"
+        },
+        "text": "Thanks for joining, Ethan Kim. What has your experience been like recently?",
+        "start_time": 0.0,
+        "end_time": 5.4
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Ethan Kim"
+        },
+        "text": "I was ready to buy, but the shipping fee only showed up on the last step. $6.99 to my country. I almost closed the tab. If it had been on the cart page I would have decided faster.",
+        "start_time": 6.4,
+        "end_time": 19.2
+      },
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Marcus Lee"
+        },
+        "text": "That is helpful. Can I follow up by email to confirm the details?",
+        "start_time": 20.2,
+        "end_time": 24.9
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Ethan Kim"
+        },
+        "text": "Sure, use ethan.kim611@example.test or call me on (392) 285-1120.",
+        "start_time": 25.9,
+        "end_time": 30.5
+      }
+    ]
+  },
+  {
+    "id": "not_gS1q7gdLrjrjXw",
+    "object": "note",
+    "title": "CS call with Lena Walsh",
+    "owner": {
+      "name": "Marcus Lee",
+      "email": "marcus.lee@novacart.test"
+    },
+    "created_at": "2026-10-07T17:00:00Z",
+    "updated_at": "2026-10-07T17:00:00Z",
+    "deleted_at": null,
+    "web_url": "https://notes.granola.ai/d/fixture-3",
+    "attendees": [
+      {
+        "name": "Marcus Lee",
+        "email": "marcus.lee@novacart.test"
+      },
+      {
+        "name": "Lena Walsh",
+        "email": "lena.walsh1876@example.test"
+      }
+    ],
+    "summary_text": "Customer reports surprise shipping cost at the last checkout step and nearly abandoned.",
+    "summary_markdown": "Customer reports surprise shipping cost at the last checkout step and nearly abandoned.",
+    "theme": "shipping",
+    "transcript": [
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Marcus Lee"
+        },
+        "text": "Thanks for joining, Lena Walsh. What has your experience been like recently?",
+        "start_time": 0.0,
+        "end_time": 5.4
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Lena Walsh"
+        },
+        "text": "I was ready to buy, but the shipping fee only showed up on the last step. $6.99 to my country. I almost closed the tab. If it had been on the cart page I would have decided faster.",
+        "start_time": 6.4,
+        "end_time": 19.3
+      },
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Marcus Lee"
+        },
+        "text": "That is helpful. Can I follow up by email to confirm the details?",
+        "start_time": 20.3,
+        "end_time": 24.9
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Lena Walsh"
+        },
+        "text": "Sure, use lena.walsh1876@example.test or call me on (215) 811-8353.",
+        "start_time": 25.9,
+        "end_time": 30.7
+      }
+    ]
+  },
+  {
+    "id": "not_jBDTUx64SBwGhM",
+    "object": "note",
+    "title": "CS call with Diego Novak",
+    "owner": {
+      "name": "Marcus Lee",
+      "email": "marcus.lee@novacart.test"
+    },
+    "created_at": "2026-09-28T10:00:00Z",
+    "updated_at": "2026-09-28T10:00:00Z",
+    "deleted_at": null,
+    "web_url": "https://notes.granola.ai/d/fixture-4",
+    "attendees": [
+      {
+        "name": "Marcus Lee",
+        "email": "marcus.lee@novacart.test"
+      },
+      {
+        "name": "Diego Novak",
+        "email": "diego.novak2171@example.test"
+      }
+    ],
+    "summary_text": "Customer reports surprise shipping cost at the last checkout step and nearly abandoned.",
+    "summary_markdown": "Customer reports surprise shipping cost at the last checkout step and nearly abandoned.",
+    "theme": "shipping",
+    "transcript": [
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Marcus Lee"
+        },
+        "text": "Thanks for joining, Diego Novak. What has your experience been like recently?",
+        "start_time": 0.0,
+        "end_time": 5.5
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Diego Novak"
+        },
+        "text": "My team tried the checkout on mobile. We did not see shipping until after the address was entered. Two people gave up because it felt like a hidden charge.",
+        "start_time": 6.5,
+        "end_time": 17.6
+      },
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Marcus Lee"
+        },
+        "text": "That is helpful. Can I follow up by email to confirm the details?",
+        "start_time": 18.6,
+        "end_time": 23.2
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Diego Novak"
+        },
+        "text": "Sure, use diego.novak2171@example.test or call me on (321) 501-3791.",
+        "start_time": 24.2,
+        "end_time": 29.1
+      }
+    ]
+  },
+  {
+    "id": "not_FGvcM6754zPnRF",
+    "object": "note",
+    "title": "CS call with Ava Brown",
+    "owner": {
+      "name": "Priya Shah",
+      "email": "priya.shah@novacart.test"
+    },
+    "created_at": "2026-09-11T14:00:00Z",
+    "updated_at": "2026-09-11T14:00:00Z",
+    "deleted_at": null,
+    "web_url": "https://notes.granola.ai/d/fixture-5",
+    "attendees": [
+      {
+        "name": "Priya Shah",
+        "email": "priya.shah@novacart.test"
+      },
+      {
+        "name": "Ava Brown",
+        "email": "ava.brown1331@example.test"
+      }
+    ],
+    "summary_text": "Customer reports surprise shipping cost at the last checkout step and nearly abandoned.",
+    "summary_markdown": "Customer reports surprise shipping cost at the last checkout step and nearly abandoned.",
+    "theme": "shipping",
+    "transcript": [
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Priya Shah"
+        },
+        "text": "Thanks for joining, Ava Brown. What has your experience been like recently?",
+        "start_time": 0.0,
+        "end_time": 5.4
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Ava Brown"
+        },
+        "text": "I was ready to buy, but the shipping fee only showed up on the last step. $4.99 to my country. I almost closed the tab. If it had been on the cart page I would have decided faster.",
+        "start_time": 6.4,
+        "end_time": 19.2
+      },
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Priya Shah"
+        },
+        "text": "That is helpful. Can I follow up by email to confirm the details?",
+        "start_time": 20.2,
+        "end_time": 24.9
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Ava Brown"
+        },
+        "text": "Sure, use ava.brown1331@example.test or call me on (745) 977-5432.",
+        "start_time": 25.9,
+        "end_time": 30.6
+      }
+    ]
+  },
+  {
+    "id": "not_FBtscsbW8P35dH",
+    "object": "note",
+    "title": "CS call with Lena Khan",
+    "owner": {
+      "name": "Priya Shah",
+      "email": "priya.shah@novacart.test"
+    },
+    "created_at": "2026-11-12T13:00:00Z",
+    "updated_at": "2026-11-12T13:00:00Z",
+    "deleted_at": null,
+    "web_url": "https://notes.granola.ai/d/fixture-6",
+    "attendees": [
+      {
+        "name": "Priya Shah",
+        "email": "priya.shah@novacart.test"
+      },
+      {
+        "name": "Lena Khan",
+        "email": "lena.khan1451@example.test"
+      }
+    ],
+    "summary_text": "Customer reports surprise shipping cost at the last checkout step and nearly abandoned.",
+    "summary_markdown": "Customer reports surprise shipping cost at the last checkout step and nearly abandoned.",
+    "theme": "shipping",
+    "transcript": [
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Priya Shah"
+        },
+        "text": "Thanks for joining, Lena Khan. What has your experience been like recently?",
+        "start_time": 0.0,
+        "end_time": 5.4
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Lena Khan"
+        },
+        "text": "My team tried the checkout on mobile. We did not see shipping until after the address was entered. Two people gave up because it felt like a hidden charge.",
+        "start_time": 6.4,
+        "end_time": 17.4
+      },
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Priya Shah"
+        },
+        "text": "That is helpful. Can I follow up by email to confirm the details?",
+        "start_time": 18.4,
+        "end_time": 23.1
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Lena Khan"
+        },
+        "text": "Sure, use lena.khan1451@example.test or call me on (477) 676-2936.",
+        "start_time": 24.1,
+        "end_time": 28.8
+      }
+    ]
+  },
+  {
+    "id": "not_IWrNCQGNKT4XS5",
+    "object": "note",
+    "title": "CS call with Maya Khan",
+    "owner": {
+      "name": "Priya Shah",
+      "email": "priya.shah@novacart.test"
+    },
+    "created_at": "2026-09-24T13:00:00Z",
+    "updated_at": "2026-09-24T13:00:00Z",
+    "deleted_at": null,
+    "web_url": "https://notes.granola.ai/d/fixture-7",
+    "attendees": [
+      {
+        "name": "Priya Shah",
+        "email": "priya.shah@novacart.test"
+      },
+      {
+        "name": "Maya Khan",
+        "email": "maya.khan65@example.test"
+      }
+    ],
+    "summary_text": "Customer reports surprise shipping cost at the last checkout step and nearly abandoned.",
+    "summary_markdown": "Customer reports surprise shipping cost at the last checkout step and nearly abandoned.",
+    "theme": "shipping",
+    "transcript": [
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Priya Shah"
+        },
+        "text": "Thanks for joining, Maya Khan. What has your experience been like recently?",
+        "start_time": 0.0,
+        "end_time": 5.4
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Maya Khan"
+        },
+        "text": "I was ready to buy, but the shipping fee only showed up on the last step. $4.99 to my country. I almost closed the tab. If it had been on the cart page I would have decided faster.",
+        "start_time": 6.4,
+        "end_time": 19.2
+      },
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Priya Shah"
+        },
+        "text": "That is helpful. Can I follow up by email to confirm the details?",
+        "start_time": 20.2,
+        "end_time": 24.9
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Maya Khan"
+        },
+        "text": "Sure, use maya.khan65@example.test or call me on (822) 601-8163.",
+        "start_time": 25.9,
+        "end_time": 30.4
+      }
+    ]
+  },
+  {
+    "id": "not_zJ58kh2WvVatdR",
+    "object": "note",
+    "title": "CS call with Cora Nguyen",
+    "owner": {
+      "name": "Marcus Lee",
+      "email": "marcus.lee@novacart.test"
+    },
+    "created_at": "2026-10-12T16:00:00Z",
+    "updated_at": "2026-10-12T16:00:00Z",
+    "deleted_at": null,
+    "web_url": "https://notes.granola.ai/d/fixture-8",
+    "attendees": [
+      {
+        "name": "Marcus Lee",
+        "email": "marcus.lee@novacart.test"
+      },
+      {
+        "name": "Cora Nguyen",
+        "email": "cora.nguyen2719@example.test"
+      }
+    ],
+    "summary_text": "Customer struggled to find the discount code field.",
+    "summary_markdown": "Customer struggled to find the discount code field.",
+    "theme": "coupon",
+    "transcript": [
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Marcus Lee"
+        },
+        "text": "Thanks for joining, Cora Nguyen. What has your experience been like recently?",
+        "start_time": 0.0,
+        "end_time": 5.5
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Cora Nguyen"
+        },
+        "text": "The discount code box is hard to find. I typed the code in the wrong field twice.",
+        "start_time": 6.5,
+        "end_time": 12.3
+      },
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Marcus Lee"
+        },
+        "text": "That is helpful. Can I follow up by email to confirm the details?",
+        "start_time": 13.3,
+        "end_time": 17.9
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Cora Nguyen"
+        },
+        "text": "Sure, use cora.nguyen2719@example.test or call me on (271) 666-3927.",
+        "start_time": 18.9,
+        "end_time": 23.8
+      }
+    ]
+  },
+  {
+    "id": "not_kCJGx0SvLG7LiC",
+    "object": "note",
+    "title": "CS call with Ethan Muller",
+    "owner": {
+      "name": "Marcus Lee",
+      "email": "marcus.lee@novacart.test"
+    },
+    "created_at": "2026-11-21T17:00:00Z",
+    "updated_at": "2026-11-21T17:00:00Z",
+    "deleted_at": null,
+    "web_url": "https://notes.granola.ai/d/fixture-9",
+    "attendees": [
+      {
+        "name": "Marcus Lee",
+        "email": "marcus.lee@novacart.test"
+      },
+      {
+        "name": "Ethan Muller",
+        "email": "ethan.muller2448@example.test"
+      }
+    ],
+    "summary_text": "Customer struggled to find the discount code field.",
+    "summary_markdown": "Customer struggled to find the discount code field.",
+    "theme": "coupon",
+    "transcript": [
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Marcus Lee"
+        },
+        "text": "Thanks for joining, Ethan Muller. What has your experience been like recently?",
+        "start_time": 0.0,
+        "end_time": 5.6
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Ethan Muller"
+        },
+        "text": "The discount code box is hard to find. I typed the code in the wrong field twice.",
+        "start_time": 6.6,
+        "end_time": 12.4
+      },
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Marcus Lee"
+        },
+        "text": "That is helpful. Can I follow up by email to confirm the details?",
+        "start_time": 13.4,
+        "end_time": 18.0
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Ethan Muller"
+        },
+        "text": "Sure, use ethan.muller2448@example.test or call me on (987) 399-5378.",
+        "start_time": 19.0,
+        "end_time": 23.9
+      }
+    ]
+  },
+  {
+    "id": "not_vodsaJkNvDZf5z",
+    "object": "note",
+    "title": "CS call with Mia Rossi",
+    "owner": {
+      "name": "Priya Shah",
+      "email": "priya.shah@novacart.test"
+    },
+    "created_at": "2026-09-16T17:00:00Z",
+    "updated_at": "2026-09-16T17:00:00Z",
+    "deleted_at": null,
+    "web_url": "https://notes.granola.ai/d/fixture-10",
+    "attendees": [
+      {
+        "name": "Priya Shah",
+        "email": "priya.shah@novacart.test"
+      },
+      {
+        "name": "Mia Rossi",
+        "email": "mia.rossi285@example.test"
+      }
+    ],
+    "summary_text": "Customer struggled to find the discount code field.",
+    "summary_markdown": "Customer struggled to find the discount code field.",
+    "theme": "coupon",
+    "transcript": [
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Priya Shah"
+        },
+        "text": "Thanks for joining, Mia Rossi. What has your experience been like recently?",
+        "start_time": 0.0,
+        "end_time": 5.4
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Mia Rossi"
+        },
+        "text": "The discount code box is hard to find. I typed the code in the wrong field twice.",
+        "start_time": 6.4,
+        "end_time": 12.1
+      },
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Priya Shah"
+        },
+        "text": "That is helpful. Can I follow up by email to confirm the details?",
+        "start_time": 13.1,
+        "end_time": 17.8
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Mia Rossi"
+        },
+        "text": "Sure, use mia.rossi285@example.test or call me on (958) 789-8861.",
+        "start_time": 18.8,
+        "end_time": 23.4
+      }
+    ]
+  },
+  {
+    "id": "not_D6wuCjfEswu1Wa",
+    "object": "note",
+    "title": "CS call with Lena Brown",
+    "owner": {
+      "name": "Priya Shah",
+      "email": "priya.shah@novacart.test"
+    },
+    "created_at": "2026-11-06T13:00:00Z",
+    "updated_at": "2026-11-06T13:00:00Z",
+    "deleted_at": null,
+    "web_url": "https://notes.granola.ai/d/fixture-11",
+    "attendees": [
+      {
+        "name": "Priya Shah",
+        "email": "priya.shah@novacart.test"
+      },
+      {
+        "name": "Lena Brown",
+        "email": "lena.brown2694@example.test"
+      }
+    ],
+    "summary_text": "Customer reports delivery slower than promised and stale tracking.",
+    "summary_markdown": "Customer reports delivery slower than promised and stale tracking.",
+    "theme": "delivery",
+    "transcript": [
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Priya Shah"
+        },
+        "text": "Thanks for joining, Lena Brown. What has your experience been like recently?",
+        "start_time": 0.0,
+        "end_time": 5.4
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Lena Brown"
+        },
+        "text": "Delivery took longer than the estimate on the site. Tracking did not update for days.",
+        "start_time": 6.4,
+        "end_time": 12.5
+      },
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Priya Shah"
+        },
+        "text": "That is helpful. Can I follow up by email to confirm the details?",
+        "start_time": 13.5,
+        "end_time": 18.1
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Lena Brown"
+        },
+        "text": "Sure, use lena.brown2694@example.test or call me on (289) 330-2880.",
+        "start_time": 19.1,
+        "end_time": 23.9
+      }
+    ]
+  },
+  {
+    "id": "not_JQoUKmyqOiY9P6",
+    "object": "note",
+    "title": "CS call with Maya Brown",
+    "owner": {
+      "name": "Marcus Lee",
+      "email": "marcus.lee@novacart.test"
+    },
+    "created_at": "2026-10-07T17:00:00Z",
+    "updated_at": "2026-10-07T17:00:00Z",
+    "deleted_at": null,
+    "web_url": "https://notes.granola.ai/d/fixture-12",
+    "attendees": [
+      {
+        "name": "Marcus Lee",
+        "email": "marcus.lee@novacart.test"
+      },
+      {
+        "name": "Maya Brown",
+        "email": "maya.brown1274@example.test"
+      }
+    ],
+    "summary_text": "Customer reports delivery slower than promised and stale tracking.",
+    "summary_markdown": "Customer reports delivery slower than promised and stale tracking.",
+    "theme": "delivery",
+    "transcript": [
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Marcus Lee"
+        },
+        "text": "Thanks for joining, Maya Brown. What has your experience been like recently?",
+        "start_time": 0.0,
+        "end_time": 5.4
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Maya Brown"
+        },
+        "text": "Delivery took longer than the estimate on the site. Tracking did not update for days.",
+        "start_time": 6.4,
+        "end_time": 12.5
+      },
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Marcus Lee"
+        },
+        "text": "That is helpful. Can I follow up by email to confirm the details?",
+        "start_time": 13.5,
+        "end_time": 18.1
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Maya Brown"
+        },
+        "text": "Sure, use maya.brown1274@example.test or call me on (574) 209-8923.",
+        "start_time": 19.1,
+        "end_time": 23.9
+      }
+    ]
+  },
+  {
+    "id": "not_EbWgK5EqkXAgui",
+    "object": "note",
+    "title": "CS call with Maya Kim",
+    "owner": {
+      "name": "Priya Shah",
+      "email": "priya.shah@novacart.test"
+    },
+    "created_at": "2026-09-08T16:00:00Z",
+    "updated_at": "2026-09-08T16:00:00Z",
+    "deleted_at": null,
+    "web_url": "https://notes.granola.ai/d/fixture-13",
+    "attendees": [
+      {
+        "name": "Priya Shah",
+        "email": "priya.shah@novacart.test"
+      },
+      {
+        "name": "Maya Kim",
+        "email": "maya.kim1872@example.test"
+      }
+    ],
+    "summary_text": "Customer reports delivery slower than promised and stale tracking.",
+    "summary_markdown": "Customer reports delivery slower than promised and stale tracking.",
+    "theme": "delivery",
+    "transcript": [
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Priya Shah"
+        },
+        "text": "Thanks for joining, Maya Kim. What has your experience been like recently?",
+        "start_time": 0.0,
+        "end_time": 5.3
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Maya Kim"
+        },
+        "text": "Delivery took longer than the estimate on the site. Tracking did not update for days.",
+        "start_time": 6.3,
+        "end_time": 12.4
+      },
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Priya Shah"
+        },
+        "text": "That is helpful. Can I follow up by email to confirm the details?",
+        "start_time": 13.4,
+        "end_time": 18.0
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Maya Kim"
+        },
+        "text": "Sure, use maya.kim1872@example.test or call me on (587) 701-1567.",
+        "start_time": 19.0,
+        "end_time": 23.6
+      }
+    ]
+  },
+  {
+    "id": "not_CFXSHOkys7fRGu",
+    "object": "note",
+    "title": "CS call with Liam Dubois",
+    "owner": {
+      "name": "Priya Shah",
+      "email": "priya.shah@novacart.test"
+    },
+    "created_at": "2026-10-27T17:00:00Z",
+    "updated_at": "2026-10-27T17:00:00Z",
+    "deleted_at": null,
+    "web_url": "https://notes.granola.ai/d/fixture-14",
+    "attendees": [
+      {
+        "name": "Priya Shah",
+        "email": "priya.shah@novacart.test"
+      },
+      {
+        "name": "Liam Dubois",
+        "email": "liam.dubois438@example.test"
+      }
+    ],
+    "summary_text": "Happy repeat customer. No blockers.",
+    "summary_markdown": "Happy repeat customer. No blockers.",
+    "theme": "positive",
+    "transcript": [
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Priya Shah"
+        },
+        "text": "Thanks for joining, Liam Dubois. What has your experience been like recently?",
+        "start_time": 0.0,
+        "end_time": 5.5
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Liam Dubois"
+        },
+        "text": "The product quality is great. We reorder every month and checkout is usually smooth.",
+        "start_time": 6.5,
+        "end_time": 12.5
+      },
+      {
+        "speaker": {
+          "source": "microphone",
+          "attribution": "me",
+          "name": "Priya Shah"
+        },
+        "text": "That is helpful. Can I follow up by email to confirm the details?",
+        "start_time": 13.5,
+        "end_time": 18.1
+      },
+      {
+        "speaker": {
+          "source": "speaker",
+          "attribution": "them",
+          "name": "Liam Dubois"
+        },
+        "text": "Sure, use liam.dubois438@example.test or call me on (499) 727-1626.",
+        "start_time": 19.1,
+        "end_time": 23.9
+      }
+    ]
+  }
+]

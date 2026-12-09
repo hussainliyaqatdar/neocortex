@@ -1,0 +1,13 @@
+fastapi>=0.115
+uvicorn[standard]>=0.30
+openai-agents>=0.2
+openai>=1.60
+sqlalchemy>=2.0
+psycopg[binary]>=3.2
+sqlglot>=25
+pydantic>=2.7
+pyyaml>=6
+httpx>=0.27
+python-dotenv>=1.0
+langfuse>=3
+openinference-instrumentation-openai-agents>=1.0

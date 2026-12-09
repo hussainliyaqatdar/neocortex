@@ -1,0 +1,96 @@
+# Context layer (Phase 0: read-only file). In Phase 2 this becomes editable and versioned in the admin panel.
+source: NovaCart demo warehouse (synthetic)
+status_note: Entries below are Approved unless marked Draft. Agents use Approved entries only.
+
+tables:
+  customers:
+    description: One row per registered customer. Contains personal data.
+    status: Approved
+    columns:
+      id: {description: Customer id}
+      name: {description: Full name, pii: true}
+      email: {description: Email address, pii: true}
+      country: {description: Billing country code (US, UK, DE, CA, AU)}
+      signup_date: {description: Date the customer registered (YYYY-MM-DD)}
+  sessions:
+    description: One row per website or app session (stand-in for a clickstream tool such as Mixpanel or Amplitude).
+    status: Approved
+    columns:
+      id: {description: Session id}
+      customer_id: {description: Joins to customers.id}
+      started_at: {description: Session start time}
+      device: {description: mobile or desktop}
+      country: {description: Country code of the session}
+      customer_type: {description: "new = no prior order, returning = has a prior order"}
+  events:
+    description: Clickstream events. One row per event in a session.
+    status: Approved
+    columns:
+      id: {description: Event id}
+      session_id: {description: Joins to sessions.id}
+      customer_id: {description: Joins to customers.id}
+      event_name: {description: "One of product_viewed, add_to_cart, checkout_started, shipping_cost_shown, payment_started, order_completed"}
+      ts: {description: Event time}
+      event_date: {description: Event date (YYYY-MM-DD). Use for daily or weekly grouping.}
+      device: {description: mobile or desktop}
+      customer_type: {description: new or returning}
+      country: {description: Country code}
+      shipping_fee: {description: "Shipping fee in USD shown to the customer. 0 means free shipping. Set on shipping_cost_shown, payment_started, order_completed."}
+      cart_value: {description: Cart value in USD at the time of the event}
+  orders:
+    description: One row per completed order.
+    status: Approved
+    columns:
+      id: {description: Order id}
+      session_id: {description: Joins to sessions.id}
+      customer_id: {description: Joins to customers.id}
+      created_at: {description: Order time}
+      created_date: {description: Order date (YYYY-MM-DD)}
+      status: {description: delivered, cancelled, or refunded}
+      subtotal: {description: Item total in USD}
+      shipping_fee: {description: Shipping fee in USD}
+      total: {description: subtotal plus shipping_fee, in USD}
+      cancel_reason: {description: "Reason when status is cancelled: changed_mind, shipping_cost, late_delivery, payment_issue"}
+  support_tickets:
+    description: Customer support tickets (stand-in for Zendesk or Freshdesk). Body text can contain personal data.
+    status: Approved
+    columns:
+      id: {description: Ticket id}
+      customer_id: {description: Joins to customers.id}
+      created_at: {description: Ticket creation time}
+      created_date: {description: Ticket creation date (YYYY-MM-DD)}
+      channel: {description: email or chat}
+      tag: {description: "Support tag: shipping_cost_surprise, coupon_code_issue, delivery_delay, payment_failed, wrong_item, other"}
+      subject: {description: Ticket subject}
+      body: {description: Ticket text}
+      status: {description: solved, open, or pending}
+      csat: {description: Customer satisfaction 1 to 5}
+
+metrics:
+  - name: shipping_step_abandonment
+    status: Approved
+    owner: Growth PM
+    definition: >-
+      Share of sessions that fired shipping_cost_shown but did not fire payment_started.
+      Count distinct sessions per event, then 1 - payment_started_sessions / shipping_cost_shown_sessions.
+    grain: session
+    caveat: Only sessions that reached the shipping step count.
+  - name: checkout_conversion
+    status: Approved
+    owner: Growth PM
+    definition: order_completed sessions divided by checkout_started sessions (distinct sessions).
+    grain: session
+  - name: average_order_value
+    status: Approved
+    owner: Finance
+    definition: Average of orders.total across orders with status delivered, cancelled, or refunded (all orders in the table).
+    grain: order
+  - name: high_shipping_fee
+    status: Approved
+    owner: Growth PM
+    definition: A shipping_fee of 7.00 USD or more. Applies to CA, DE, and AU. Free shipping applies when cart_value is 75 USD or more.
+    grain: event
+business_notes:
+  - The shipping fee is shown to the customer only at the shipping step, after checkout_started.
+  - Data covers 2026-09-01 to 2026-11-29 (90 days). All money is in USD.
+  - Calls come from Granola notes. They are searched with the search_call_notes tool, not SQL.

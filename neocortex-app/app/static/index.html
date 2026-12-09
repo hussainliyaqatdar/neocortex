@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NeoCortex</title><link rel="stylesheet" href="/static/ask.css"></head>
+<body>
+<div class="app" id="app">
+  <aside class="side">
+    <div class="brand"><div class="mark">N</div><b>Neo<span>Cortex</span></b></div>
+    <nav class="nav">
+      <button class="new" id="new"><span class="ico">+</span>New analysis</button>
+      <button id="searchbtn"><span class="ico">&#9906;</span>Search</button>
+      <a href="/admin" id="adminlink"><span class="ico">&#9881;</span>Admin</a>
+    </nav>
+    <div class="search" id="searchbox" hidden><input id="q" placeholder="Search past analyses" autocomplete="off"></div>
+    <div class="recents" id="recents"></div>
+    <div class="foot">
+      <div class="who"><div class="avatar" id="avatar">M</div><select id="role" aria-label="Acting as"></select></div>
+      <div class="modeline" id="modeline"></div>
+    </div>
+  </aside>
+
+  <section class="main">
+    <div class="topbar">
+      <button class="iconbtn" id="sidebtn" aria-label="Toggle sidebar">&#9776;</button>
+      <div class="title" id="ttl">New analysis</div>
+    </div>
+    <div class="scroller" id="scroller">
+      <div class="home" id="home">
+        <h1>What would you like to test?</h1>
+        <p>State a product hypothesis. NeoCortex plans the test, queries your data and customer calls, and writes an analyst-style report with every number cited.</p>
+        <div class="examples" id="examples"></div>
+      </div>
+      <div class="col" id="thread"></div>
+    </div>
+    <div class="composer-wrap">
+      <div class="composer">
+        <textarea id="hyp" rows="1" maxlength="1000" placeholder="Describe a product hypothesis to test…"></textarea>
+        <div class="crow" id="crow"></div>
+      </div>
+      <div class="hint">Enter to send, Shift+Enter for a new line. Personal data is redacted before it reaches the model.</div>
+    </div>
+  </section>
+
+  <aside class="drawer" id="drawer"></aside>
+</div>
+<script src="/static/common.js"></script>
+<script src="/static/app.js"></script>
+</body></html>

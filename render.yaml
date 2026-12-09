@@ -1,0 +1,38 @@
+services:
+  - type: web
+    name: neocortex-phase0
+    runtime: python
+    rootDir: neocortex-app
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      # Render generates this once. Read it in the dashboard (Environment tab) and share it with reviewers.
+      - key: ACCESS_CODE
+        generateValue: true
+      - key: MAX_RUNS_PER_DAY
+        value: "30"
+      - key: LLM_MODEL
+        value: gemini-3.8-flash
+      # Secrets: you paste these in the Render dashboard. Leave blank for demo mode / no tracing / fixture calls.
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: LANGFUSE_PUBLIC_KEY
+        sync: false
+      - key: LANGFUSE_SECRET_KEY
+        sync: false
+      - key: LANGFUSE_HOST
+        value: https://cloud.langfuse.com
+      - key: GRANOLA_API_KEY
+        sync: false
+      # Uncomment with the database below to run the SQL tool against Postgres instead of SQLite.
+      # - key: DATA_DATABASE_URL
+      #   fromDatabase:
+      #     name: neocortex-data
+      #     property: connectionString
+# databases:
+#   - name: neocortex-data
+#     plan: free
