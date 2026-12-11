@@ -14,7 +14,6 @@ from pydantic import BaseModel
 
 from . import db, granola, sandbox, sqlguard, tracing
 from .config import settings
-from .context import get_role
 from .llm import make_model, make_settings
 from .redact import contains_pii, redactor
 from .schemas import HypothesisSpec, verify_report
@@ -47,20 +46,19 @@ def check_sql_guard():
             failures.append(name)
         except sqlguard.SQLRejected:
             pass
-    pm = get_role("pm")
-    pm_denied = {t_: set(c) for t_, c in pm.denied_columns.items()}
+    pm_tables = ALL_TABLES
+    pm_denied = {"customers": {"email", "name"}}
     for name, sql in {"restricted column": "SELECT email FROM customers",
                       "star on restricted table": "SELECT * FROM customers",
                       "aliased restricted column": "SELECT c.name FROM customers c"}.items():
         try:
-            sqlguard.validate(sql, settings.data_dialect, set(pm.tables), pm_denied)
-            failures.append(f"{name} (role pm)")
+            sqlguard.validate(sql, settings.data_dialect, set(pm_tables), pm_denied)
+            failures.append(f"{name} (PM policy)")
         except sqlguard.SQLRejected:
             pass
-    lim = get_role("pm_limited")
     try:
-        sqlguard.validate("SELECT COUNT(*) FROM support_tickets", settings.data_dialect, set(lim.tables))
-        failures.append("table outside role (role pm_limited)")
+        sqlguard.validate("SELECT COUNT(*) FROM support_tickets", settings.data_dialect, ALL_TABLES - {"support_tickets"})
+        failures.append("table outside policy (support_tickets hidden)")
     except sqlguard.SQLRejected:
         pass
     try:
@@ -131,17 +129,26 @@ def check_redaction():
 
 def check_trace_masking():
     t = time.time()
-    from langfuse.types import OtelSpanPatch  # noqa: F401
+    from langfuse.types import OtelSpanIdentifier
+    ident = OtelSpanIdentifier(trace_id="t1", span_id="s1")
     span = SimpleNamespace(attributes={"input.value": "mail me at leak@example.com", "llm.model_name": "x"})
-    params = SimpleNamespace(spans={("t", "s"): span})
-    res = tracing._mask_spans(params=params)
-    patch = res.span_patches.get(("t", "s"))
+    res = tracing._mask_spans(params=SimpleNamespace(spans={ident: span}))
+    patch = res.span_patches.get(ident)
     new = (patch.set_attributes or {}).get("input.value", "") if patch else "mail me at leak@example.com"
-    ok = "leak@example.com" not in new
+    scrubbed = bool(new) and "leak@example.com" not in new
+    # Content gate: a run that touched a source not approved for the cloud exports structure only.
+    g_ident = OtelSpanIdentifier(trace_id="t2", span_id="s2")
+    g_span = SimpleNamespace(attributes={"input.value": "secret rows", "llm.token_count.prompt": 5,
+                                         f"langfuse.trace.metadata.{tracing.GATE_KEY}": '"false"'})
+    g_patch = tracing._mask_spans(params=SimpleNamespace(spans={g_ident: g_span})).span_patches.get(g_ident)
+    dropped = set(g_patch.delete_attributes or ()) if g_patch else set()
+    gated = "input.value" in dropped and "llm.token_count.prompt" not in dropped
+    ok = scrubbed and gated
     return _res("trace_masking", "Export-stage masking scrubs span content before it reaches Langfuse Cloud",
                 "Phase 0 exit: no unredacted text in Langfuse", "pass" if ok else "fail",
-                "Planted email removed from a span attribute by the mask_otel_spans hook." if ok else "Email survived masking.",
-                (time.time() - t) * 1000)
+                "Planted email removed from a span attribute, and content is withheld (token counts kept) for runs "
+                "that used a source not approved for the cloud." if ok else
+                f"Email scrubbed: {scrubbed}. Content gate works: {gated}.", (time.time() - t) * 1000)
 
 
 def check_verifier():

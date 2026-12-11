@@ -40,8 +40,17 @@ def validate(
     denied_columns: dict[str, set[str]] | None = None,
     all_columns: dict[str, set[str]] | None = None,
     max_rows: int = 200,
+    masked_columns: dict[str, dict[str, str]] | None = None,
+    qualify: dict[str, str] | None = None,
 ) -> GuardResult:
+    """masked_columns: {table: {column: "hash" | "mask"}}. Every reference to such a column, in any clause,
+    is rewritten so the real value never leaves the database.
+
+    qualify: {table: schema} for tables that live outside the connection's home schema. Agents write plain names
+    (qualified names from the agent are refused above). We add the schema ourselves, so a table of the same name
+    in another schema can never be read by mistake."""
     denied_columns = denied_columns or {}
+    masked_columns = masked_columns or {}
     all_columns = all_columns or {}
     sql = (sql or "").strip().rstrip(";").strip()
     if not sql:
@@ -84,7 +93,7 @@ def validate(
         if isinstance(parent, exp.Count):
             continue
         for t in tables:
-            blocked = denied_columns.get(t, set())
+            blocked = denied_columns.get(t, set()) | set(masked_columns.get(t, {}))
             if blocked:
                 raise SQLRejected(
                     f"SELECT * on '{t}' is not allowed because some columns are restricted. "
@@ -99,5 +108,44 @@ def validate(
             if cname in denied_columns.get(t, set()):
                 raise SQLRejected(f"Column '{t}.{cname}' is restricted for your role.")
 
+    rewritten = False
+    if any(masked_columns.get(t) for t in tables):
+        tree = _apply_masks(tree, tables, alias_to_table, masked_columns, dialect)
+        rewritten = True
+    if qualify and any(t in qualify for t in tables):
+        for t in tree.find_all(exp.Table):
+            name = (t.name or "").lower()
+            if name in qualify and name not in cte_names:
+                t.set("db", exp.to_identifier(qualify[name], quoted=True))
+        rewritten = True
+    if rewritten:
+        sql = tree.sql(dialect=dialect)
     wrapped = f"SELECT * FROM ({sql}) AS _nc_q LIMIT {int(max_rows) + 1}"
     return GuardResult(sql=wrapped, tables=tables)
+
+
+def _mask_expr(mode: str, col: exp.Column, dialect: str) -> exp.Expression:
+    if mode == "hash":
+        if dialect == "sqlite":
+            return exp.Anonymous(this="nc_hash", expressions=[col.copy()])
+        return exp.Anonymous(this="md5", expressions=[exp.Cast(this=col.copy(), to=exp.DataType.build("text"))])
+    return exp.Literal.string("***")
+
+
+def _apply_masks(tree, tables, alias_to_table, masked_columns, dialect):
+    targets = []
+    for col in tree.find_all(exp.Column):
+        cname = (col.name or "").lower()
+        qual = (col.table or "").lower()
+        candidates = [alias_to_table[qual]] if qual in alias_to_table else list(tables)
+        for t in candidates:
+            mode = masked_columns.get(t, {}).get(cname)
+            if mode:
+                targets.append((col, mode))
+                break
+    for col, mode in targets:
+        new = _mask_expr(mode, col, dialect)
+        if isinstance(col.parent, exp.Select):      # bare projection: keep the output column name
+            new = exp.Alias(this=new, alias=exp.to_identifier(col.name))
+        col.replace(new)
+    return tree

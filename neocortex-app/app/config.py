@@ -66,8 +66,32 @@ class Settings:
         or "https://cloud.langfuse.com"
     )
 
+    # Langfuse "environment" keeps test traces out of production dashboards. Render sets it to production.
+    environment: str = field(default_factory=lambda: (
+        os.getenv("LANGFUSE_TRACING_ENVIRONMENT") or os.getenv("APP_ENV") or ("production" if os.getenv("RENDER") else "development")
+    ).lower())
+    # Release label on every trace so quality and cost can be compared across deploys.
+    release: str = field(default_factory=lambda: (os.getenv("APP_RELEASE") or os.getenv("RENDER_GIT_COMMIT", "")[:7] or "local"))
+
+    # --- Phase 1: app state, auth, secrets ---
+    # Users, connectors, runs and the audit log live here. Use Postgres on a real deployment.
+    app_database_url: str = field(
+        default_factory=lambda: _norm_db_url(
+            os.getenv("APP_DATABASE_URL") or f"sqlite:///{(ROOT / 'data' / 'app.db').as_posix()}"
+        )
+    )
+    # Encrypts connector secrets at rest. If unset, a key is generated and kept in data/secret.key (local dev only).
+    secret_key: str = field(default_factory=lambda: os.getenv("SECRET_KEY", ""))
+    admin_email: str = field(default_factory=lambda: os.getenv("ADMIN_EMAIL", "").strip().lower())
+    admin_password: str = field(default_factory=lambda: os.getenv("ADMIN_PASSWORD", ""))
+    # Seeds three demo users (admin, PM, limited PM) so the roles can be tried at once.
+    demo_users: bool = field(default_factory=lambda: os.getenv("DEMO_USERS", "").lower() in ("1", "true", "yes"))
+    demo_password: str = field(default_factory=lambda: os.getenv("DEMO_PASSWORD", ""))
+    session_ttl_h: int = field(default_factory=lambda: _int("SESSION_TTL_HOURS", 12))
+    cookie_secure: bool = field(default_factory=lambda: os.getenv("COOKIE_SECURE", "").lower() in ("1", "true", "yes")
+                                or bool(os.getenv("RENDER")))
+
     # --- safety rails for a public deployment ---
-    access_code: str = field(default_factory=lambda: os.getenv("ACCESS_CODE", ""))
     max_runs_per_day: int = field(default_factory=lambda: _int("MAX_RUNS_PER_DAY", 30))
     max_turns: int = field(default_factory=lambda: _int("MAX_TURNS", 24))
     max_tool_calls: int = field(default_factory=lambda: _int("MAX_TOOL_CALLS", 30))

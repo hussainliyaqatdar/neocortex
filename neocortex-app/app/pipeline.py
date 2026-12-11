@@ -7,16 +7,18 @@ The spike check "tools + schema together" measures whether that split is needed 
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 
 from agents import Agent, AgentOutputSchema, RunHooks, Runner
 from agents.exceptions import MaxTurnsExceeded
 
-from . import tracing
+from . import audit, connectors, tracing
 from .config import settings
-from .context import dictionary, get_role
+from . import knowledge
 from .llm import make_model, make_settings, model_name
+from .policy import effective
 from .redact import redactor
 from .runs import Run, store
 from .schemas import HypothesisSpec, Report, verify_report
@@ -95,18 +97,22 @@ def access_gaps(run: Run, role) -> list[str]:
     gaps = []
     if not role.sql_allowed:
         gaps.append("Warehouse data: no access for your role.")
-    if "support_tickets" not in role.tables:
+    elif "support_tickets" in knowledge.documented_tables(role.sql_connector_id) and "support_tickets" not in role.tables:
         gaps.append("Support tickets: no access for your role.")
     if not role.calls_allowed:
         gaps.append("Sales and CS call notes (Granola): no access for your role.")
     for t, cols in role.denied_columns.items():
-        gaps.append(f"Restricted columns hidden from you: {t}.{', '.join(sorted(cols))}.")
+        if t in knowledge.documented_tables(role.sql_connector_id) or t in role.tables:
+            gaps.append(f"Restricted columns hidden from you: {t}.{', '.join(sorted(cols))}.")
+    for t, cols in role.masked_columns.items():
+        gaps.append(f"Masked columns (hashed or masked for you): {t}.{', '.join(sorted(cols))}.")
+    gaps.extend(role.notes)
     return gaps
 
 
-async def execute_run(run: Run) -> None:
-    role = get_role(run.role)
-    ctx = ToolCtx(run=run, role=role)
+async def execute_run(run: Run, user: dict) -> None:
+    role = await asyncio.to_thread(effective, user)
+    ctx = ToolCtx(run=run, role=role, user=user)
     run.status = "running"
     run.llm_mode = settings.llm_mode
     run.model = model_name()
@@ -115,14 +121,18 @@ async def execute_run(run: Run) -> None:
     model = make_model()
     ms = make_settings()
     hooks = Hooks()
-    with tracing.run_trace(run.id, role.key, run.hypothesis, run.llm_mode) as th:
+    used = [connectors.get(cid) for cid in (role.sql_connector_id if role.sql_allowed else None,
+                                            role.calls_connector_id if role.calls_allowed else None) if cid]
+    share = all(connectors.cloud_ok(r) for r in used)
+    with tracing.run_trace(run.id, user["id"], run.hypothesis, run.llm_mode, model=run.model, role=role.key,
+                           share_content=share) as th:
         run.trace_url = th.url
         try:
             # 1. Plan
             planner = Agent(
                 name="Planner", model=model, model_settings=ms,
                 instructions=PLANNER_PROMPT.format(metrics=", ".join(
-                    m["name"] for m in dictionary()["metrics"] if m["status"] == "Approved")),
+                    m["name"] for m in knowledge.approved_metrics())),
                 output_type=AgentOutputSchema(HypothesisSpec, strict_json_schema=False),
             )
             pr = await Runner.run(planner, run.hypothesis, context=ctx, max_turns=3, hooks=hooks)
@@ -176,11 +186,14 @@ async def execute_run(run: Run) -> None:
             report["access_gaps"] = gaps
             run.report, run.verification = report, ver
             run.emit("verify", passed=ver["passed"], verified=ver["verified"], total=ver["total_claims"])
-            th.score("citation_coverage", ver["coverage"])
-            th.score("verifier_passed", 1.0 if ver["passed"] else 0.0)
+            th.score("citation_coverage", ver["coverage"], f"{ver['verified']} of {ver['total_claims']} claims verified")
+            th.score("verifier_passed", 1.0 if ver["passed"] else 0.0, boolean=True)
             run.status = "done"
-            th.finish({"verdict": report["verdict"], "confidence": report["confidence"], "verified": ver["verified"],
-                       "total_claims": ver["total_claims"]})
+            th.finish({"verdict": report["verdict"], "confidence": report["confidence"], "headline": report["headline"],
+                       "recommendation": report["recommendation_summary"]},
+                      metadata={"claims_verified": ver["verified"], "claims_total": ver["total_claims"],
+                                "queries": len(run.queries), "model_requests": run.usage["requests"],
+                                "access_gaps": len(gaps)})
         except MaxTurnsExceeded:
             run.status, run.error = "failed", "The analyst ran out of steps before finishing. Try a narrower hypothesis."
         except Exception as e:  # noqa: BLE001
@@ -189,7 +202,10 @@ async def execute_run(run: Run) -> None:
             run.elapsed_s = round(time.time() - t0, 1)
             if run.status == "failed":
                 run.emit("error", message=run.error)
-                th.finish({"error": run.error})
+                th.finish({"error": run.error}, error=run.error)
             run.emit("status", message="Finished" if run.status == "done" else "Failed", final=True)
     tracing.flush()
     store.persist(run)
+    audit.record("run.finish", user=user, resource=run.id, decision="allow" if run.status == "done" else "info",
+                 status=run.status, role=role.key, model=run.model, requests=run.usage["requests"],
+                 verified=(run.verification or {}).get("verified"), claims=(run.verification or {}).get("total_claims"))

@@ -1,7 +1,6 @@
 """Loads the context layer (dictionary and metrics) and the simulated role policy."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
@@ -15,64 +14,33 @@ def dictionary() -> dict:
     return yaml.safe_load((CTX_DIR / "dictionary.yaml").read_text(encoding="utf-8"))
 
 
-@lru_cache(maxsize=1)
-def policy() -> dict:
-    return yaml.safe_load((CTX_DIR / "policy.yaml").read_text(encoding="utf-8"))["roles"]
-
-
-@dataclass(frozen=True)
-class Role:
-    key: str
-    label: str
-    description: str
-    can_admin: bool
-    tables: frozenset[str]
-    denied_columns: dict[str, frozenset[str]]
-    sql_allowed: bool
-    calls_allowed: bool
-
-
-def get_role(key: str) -> Role:
-    roles = policy()
-    r = roles.get(key) or roles["pm"]
-    key = key if key in roles else "pm"
-    return Role(
-        key=key,
-        label=r["label"],
-        description=r["description"],
-        can_admin=bool(r.get("can_admin")),
-        tables=frozenset(r["tables"]),
-        denied_columns={t: frozenset(c) for t, c in (r.get("denied_columns") or {}).items()},
-        sql_allowed=bool(r["sources"].get("sql")),
-        calls_allowed=bool(r["sources"].get("calls")),
-    )
-
-
-def all_roles() -> list[dict]:
-    return [{"key": k, **{kk: v[kk] for kk in ("label", "description", "can_admin")},
-             "tables": v["tables"], "denied_columns": v.get("denied_columns") or {},
-             "sources": v["sources"]} for k, v in policy().items()]
-
-
-def schema_for_role(role: Role, reflected: dict[str, list[dict]]) -> str:
-    """Compact, role-filtered schema text for the model: approved dictionary entries only."""
-    d = dictionary()["tables"]
+def schema_for_role(role, reflected: dict[str, list[dict]]) -> str:
+    """Compact, role-filtered schema text for the model. Tables whose dictionary entry is a Draft are hidden;
+    tables with no entry yet are shown as undocumented. Metrics are approved ones only."""
+    from . import knowledge
+    entries = knowledge.table_entries(role.sql_connector_id) if role.sql_connector_id else {}
     lines = []
     for t, cols in reflected.items():
-        if t not in role.tables or d.get(t, {}).get("status") != "Approved":
+        sch = role.schema_of.get(t, role.home_schema)
+        entry = entries.get((sch, t))
+        if t not in role.tables or (entry is not None and entry.get("status") != "Approved"):
             continue
         denied = role.denied_columns.get(t, frozenset())
-        lines.append(f"TABLE {t}: {d[t]['description']}")
+        masked = role.masked_columns.get(t, {})
+        where = f" (schema {sch})" if sch != role.home_schema else ""
+        lines.append(f"TABLE {t}{where}: {entry['description'] if entry and entry['description'] else 'no description yet (not in the data dictionary)'}")
         for c in cols:
             if c["name"] in denied:
                 continue
-            desc = d[t]["columns"].get(c["name"], {}).get("description", "")
+            desc = (entry or {}).get("columns", {}).get(c["name"], {}).get("description", "")
+            if c["name"] in masked:
+                desc = (desc + " " if desc else "") + f"(values are {masked[c['name']]}ed for your role)"
             lines.append(f"  - {c['name']} ({c['type']}): {desc}")
     lines.append("")
     lines.append("APPROVED METRICS:")
-    for m in dictionary()["metrics"]:
-        if m["status"] == "Approved":
-            lines.append(f"  - {m['name']}: {' '.join(str(m['definition']).split())}")
+    for m in knowledge.approved_metrics():
+        extra = f" Caveat: {m['caveat']}" if m["caveat"] else ""
+        lines.append(f"  - {m['name']}{' (' + m['area'] + ')' if m['area'] else ''}: {' '.join(str(m['definition']).split())}{extra}")
     lines.append("")
     lines.append("BUSINESS NOTES:")
     for n in dictionary()["business_notes"]:

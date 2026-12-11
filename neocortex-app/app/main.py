@@ -1,33 +1,35 @@
-"""NeoCortex Phase 0 prototype: FastAPI app serving the API and the static UI."""
+"""NeoCortex Phase 1 app: FastAPI serving the API and the static UI."""
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import hmac
 import logging
 import os
+import re
+import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
-from sqlalchemy import text
+from pydantic import BaseModel, Field
+from sqlalchemy import insert, select, update
 
-from . import db, fake_llm, granola, spike, tracing
+from . import appdb, audit, connectors, db, exports, fake_llm, granola, knowledge, policy, security, spike, tracing
 from .config import settings
-from .context import all_roles, dictionary, get_role
 from .pipeline import execute_run
 from .redact import redactor
-from .runs import store
+from .runs import now_iso, store
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("neocortex")
 STATIC = Path(__file__).resolve().parent / "static"
+COOKIE = "nc_session"
 
 COST_IN = float(os.getenv("COST_IN_PER_M", "1.5"))    # USD per million input tokens (standard-rate assumption)
 COST_OUT = float(os.getenv("COST_OUT_PER_M", "7.5"))  # USD per million output tokens
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 EXAMPLES = [
     "Checkout drop-off is driven by shipping costs that appear too late in the flow.",
@@ -39,79 +41,199 @@ _spike_cache: dict = {"results": None, "at": None}
 _tasks: set[asyncio.Task] = set()
 
 
+# ------------------------------------------------------------------ startup
+
+def _create_user(email: str, name: str, role: str, password: str, policy_override: dict | None = None) -> dict:
+    uid = appdb.new_id()
+    with appdb.engine().begin() as c:
+        c.execute(insert(appdb.users).values(
+            id=uid, email=email.lower(), name=name, role=role, password_hash=security.hash_password(password),
+            status="active", policy_json=__import__("json").dumps(policy_override or {}), identities_json="{}"))
+    return appdb.get_one(appdb.users, id=uid)
+
+
+def _bootstrap_users() -> None:
+    if settings.admin_email and settings.admin_password and not appdb.get_one(appdb.users, email=settings.admin_email):
+        _create_user(settings.admin_email, "Admin", "admin", settings.admin_password)
+        audit.record("user.bootstrap", actor_type="system", resource=settings.admin_email, decision="allow", role="admin")
+    if settings.demo_users:
+        pw = settings.demo_password
+        if not pw:
+            pw = "Demo-" + secrets.token_urlsafe(9)
+            log.warning("DEMO_USERS is on and DEMO_PASSWORD is not set. Generated demo password: %s", pw)
+        demo = [("alex@demo.neocortex", "Alex (admin)", "admin", {}),
+                ("maya@demo.neocortex", "Maya (PM)", "pm", {}),
+                ("sam@demo.neocortex", "Sam (limited PM)", "pm",
+                 {"sources": {"calls": False}, "datasets": {"support_tickets": False}})]
+        for email, name, role, pol in demo:
+            if not appdb.get_one(appdb.users, email=email):
+                _create_user(email, name, role, pw, pol)
+                audit.record("user.bootstrap", actor_type="system", resource=email, decision="allow", role=role, demo=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     info = await asyncio.to_thread(db.ensure_seeded)
     log.info("Demo data: %s", info)
+    await asyncio.to_thread(appdb.init)
+    await asyncio.to_thread(connectors.ensure_builtin)
+    await asyncio.to_thread(knowledge.seed)
+    await asyncio.to_thread(_bootstrap_users)
+    n = await asyncio.to_thread(store.load)
+    log.info("Loaded %d saved runs", n)
 
     def names() -> set[str]:
+        from sqlalchemy import text
         with db.write_engine().connect() as c:
             return {r[0] for r in c.execute(text("SELECT name FROM customers"))}
 
     redactor.set_known_names((await asyncio.to_thread(names)) | granola.known_names_from_fixture())
     tracing.setup()
-    log.info("LLM mode: %s | Langfuse: %s | Granola: %s | DB: %s", settings.llm_mode,
-             tracing.enabled(), settings.granola_mode, settings.data_dialect)
+    log.info("LLM mode: %s | Langfuse: %s | App DB: %s | Data DB: %s", settings.llm_mode, tracing.enabled(),
+             "postgres" if settings.app_database_url.startswith("postgresql") else "sqlite", settings.data_dialect)
     yield
-    tracing.flush()
+    tracing.shutdown()
 
 
-app = FastAPI(title="NeoCortex Phase 0", lifespan=lifespan)
+app = FastAPI(title="NeoCortex", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(fake_llm.router)
 
 
-# ------------------------------------------------------------------ access control
+# ------------------------------------------------------------------ auth middleware
 
-def _token() -> str:
-    return hashlib.sha256((settings.access_code + "|neocortex-phase0").encode()).hexdigest()
-
-
-def _authed(request: Request) -> bool:
-    if not settings.access_code:
-        return True
-    return hmac.compare_digest(request.cookies.get("nc_session", ""), _token())
+PUBLIC_API = {"/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/setup"}
 
 
 @app.middleware("http")
 async def guard(request: Request, call_next):
     path = request.url.path
     if path.startswith("/fake-llm"):
-        # Only the app itself may call the scripted model.
         if (request.client.host if request.client else "") not in ("127.0.0.1", "::1"):
             return JSONResponse({"detail": "Not found"}, status_code=404)
         return await call_next(request)
-    if path.startswith("/api/") and path not in ("/api/health", "/api/login", "/api/auth") and not _authed(request):
-        return JSONResponse({"detail": "Access code required"}, status_code=401)
+    request.state.user = None
+    if path.startswith("/api/"):
+        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            origin = request.headers.get("origin")
+            if request.headers.get("x-nc-csrf") != "1" or (origin and urlparse(origin).netloc != request.headers.get("host")):
+                return JSONResponse({"detail": "Blocked: cross-site request"}, status_code=403)
+        if path not in PUBLIC_API:
+            user = await asyncio.to_thread(security.user_for_token, request.cookies.get(COOKIE))
+            if not user:
+                return JSONResponse({"detail": "Sign in required"}, status_code=401)
+            request.state.user = user
     resp = await call_next(request)
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Referrer-Policy"] = "no-referrer"
-    resp.headers["Cache-Control"] = "no-store" if path.startswith("/api/") else resp.headers.get("Cache-Control", "no-cache")
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Cache-Control"] = "no-store" if path.startswith("/api/") else "no-cache"
     return resp
 
 
-def require_admin(request: Request) -> None:
-    if not get_role(request.headers.get("x-nc-role", "pm")).can_admin:
-        raise HTTPException(403, "Admin role required")
+def me(request: Request) -> dict:
+    return request.state.user
 
+
+def need(permission: str):
+    def dep(request: Request) -> dict:
+        u = request.state.user
+        if permission not in policy.ROLES.get(u["role"], policy.ROLES["pm"])["permissions"]:
+            audit.record("access.denied", user=u, resource=request.url.path, decision="deny", permission=permission)
+            raise HTTPException(403, "You do not have permission to do that.")
+        return u
+    return dep
+
+
+def public_user(u: dict) -> dict:
+    meta = policy.ROLES.get(u["role"], policy.ROLES["pm"])
+    return {"id": u["id"], "email": u["email"], "name": u["name"], "role": u["role"], "role_label": meta["label"],
+            "status": u["status"], "permissions": sorted(meta["permissions"])}
+
+
+# ------------------------------------------------------------------ auth endpoints
 
 class Login(BaseModel):
-    code: str
+    email: str
+    password: str
 
 
-@app.post("/api/login")
-async def login(body: Login, response: Response):
-    if not settings.access_code:
-        return {"ok": True}
-    await asyncio.sleep(0.4)
-    if not hmac.compare_digest(body.code, settings.access_code):
-        raise HTTPException(401, "Wrong access code")
-    response.set_cookie("nc_session", _token(), httponly=True, samesite="lax", secure=False, max_age=60 * 60 * 24 * 7)
+class Setup(BaseModel):
+    email: str
+    name: str = Field(min_length=1, max_length=120)
+    password: str
+
+
+def _start_session(resp: Response, user: dict) -> None:
+    token = security.create_session(user["id"])
+    resp.set_cookie(COOKIE, token, httponly=True, samesite="lax", secure=settings.cookie_secure,
+                    max_age=settings.session_ttl_h * 3600, path="/")
+    with appdb.engine().begin() as c:
+        from datetime import datetime, timezone
+        c.execute(update(appdb.users).where(appdb.users.c.id == user["id"]).values(last_login_at=datetime.now(timezone.utc)))
+
+
+@app.get("/api/auth/status")
+async def auth_status(request: Request):
+    user = await asyncio.to_thread(security.user_for_token, request.cookies.get(COOKIE))
+    n = len(await asyncio.to_thread(appdb.get_all, appdb.users))
+    out = {"setup_needed": n == 0, "user": public_user(user) if user else None}
+    if settings.demo_users and not user:
+        # Emails only, never the password. Only present when DEMO_USERS is on (local demos).
+        out["demo_accounts"] = [{"email": "alex@demo.neocortex", "label": "Alex, admin"},
+                                {"email": "maya@demo.neocortex", "label": "Maya, PM"},
+                                {"email": "sam@demo.neocortex", "label": "Sam, limited PM"}]
+    return out
+
+
+@app.post("/api/auth/setup")
+async def auth_setup(body: Setup, response: Response):
+    """Create the first admin. Only works while there are no users (FR-R1: local login for the first admin only)."""
+    if await asyncio.to_thread(appdb.get_all, appdb.users):
+        raise HTTPException(403, "Setup is already done.")
+    email = body.email.strip().lower()
+    if not EMAIL_RE.match(email):
+        raise HTTPException(400, "Enter a valid email address.")
+    if (p := security.password_problem(body.password)):
+        raise HTTPException(400, p)
+    user = await asyncio.to_thread(_create_user, email, body.name.strip(), "admin", body.password)
+    await asyncio.to_thread(_start_session, response, user)
+    audit.record("auth.setup", user=user, resource=email, decision="allow", role="admin")
+    return {"user": public_user(user)}
+
+
+@app.post("/api/auth/login")
+async def auth_login(body: Login, request: Request, response: Response):
+    email = body.email.strip().lower()
+    ip = request.client.host if request.client else "?"
+    keys = [f"e:{email}", f"i:{ip}"]
+    if security.throttled(keys[0], 5) or security.throttled(keys[1], 30):
+        audit.record("auth.login_blocked", resource=email, decision="deny", actor_type="system", ip=ip)
+        raise HTTPException(429, "Too many failed attempts. Try again in 15 minutes.")
+    user = await asyncio.to_thread(appdb.get_one, appdb.users, email=email)
+    ok = bool(user) and user["status"] == "active" and await asyncio.to_thread(
+        security.verify_password, body.password, user["password_hash"])
+    if not ok:
+        for k in keys:
+            security.note_failure(k)
+        audit.record("auth.login_failed", resource=email, decision="deny", actor_type="system", ip=ip)
+        await asyncio.sleep(0.4)
+        raise HTTPException(401, "Wrong email or password.")
+    for k in keys:
+        security.clear_failures(k)
+    await asyncio.to_thread(_start_session, response, user)
+    audit.record("auth.login", user=user, resource=email, decision="allow", ip=ip)
+    return {"user": public_user(user)}
+
+
+@app.post("/api/auth/logout")
+async def auth_logout(request: Request, response: Response):
+    token = request.cookies.get(COOKIE)
+    user = await asyncio.to_thread(security.user_for_token, token)
+    await asyncio.to_thread(security.end_session, token)
+    response.delete_cookie(COOKIE, path="/")
+    if user:
+        audit.record("auth.logout", user=user, resource=user["email"], decision="allow")
     return {"ok": True}
-
-
-@app.get("/api/auth")
-async def auth(request: Request):
-    return {"required": bool(settings.access_code), "authed": _authed(request)}
 
 
 @app.get("/api/health")
@@ -119,108 +241,616 @@ async def health():
     return {"ok": True}
 
 
-# ------------------------------------------------------------------ config and runs
+# ------------------------------------------------------------------ config, me, runs
 
 @app.get("/api/config")
-async def config():
+async def config(user: dict = Depends(me)):
     return {
         "llm_mode": settings.llm_mode, "model": settings.llm_model if settings.llm_mode == "live" else "Scripted demo model",
         "langfuse": tracing.enabled(), "langfuse_host": settings.langfuse_host if tracing.enabled() else None,
-        "granola_mode": settings.granola_mode, "dialect": settings.data_dialect,
-        "roles": all_roles(), "examples": EXAMPLES, "runs_today": store.runs_today(),
-        "max_runs_per_day": settings.max_runs_per_day,
+        "examples": EXAMPLES, "runs_today": store.runs_today(), "max_runs_per_day": settings.max_runs_per_day,
+        "cloud_mode": settings.llm_mode == "live", "user": public_user(user),
     }
+
+
+@app.get("/api/me")
+async def whoami(user: dict = Depends(me)):
+    ep = await asyncio.to_thread(policy.effective, user)
+    return {"user": public_user(user), "actions": ep.actions, "notes": ep.notes,
+            "sources": {"warehouse": ep.sql_allowed, "tickets": ep.sql_allowed and "support_tickets" in ep.tables,
+                        "calls": ep.calls_allowed}}
 
 
 class NewRun(BaseModel):
     hypothesis: str
-    role: str = "pm"
 
 
-def _public(run, include_events=True, after=0):
+def _can_see(user: dict, run) -> bool:
+    return run.user_id == user["id"] or user["role"] in ("admin", "reviewer")
+
+
+def _public(run, after=0):
     d = run.to_dict(include_events=False)
-    if include_events:
-        d["events"] = run.events[after:]
-        d["event_count"] = len(run.events)
+    d["events"] = run.events[after:]
+    d["event_count"] = len(run.events)
     if run.status in ("queued", "running"):
-        d["queries"] = {}
-        d["report"] = None
+        d["queries"], d["report"] = {}, None
     u = d["usage"]
     d["cost_usd_est"] = round((u["input_tokens"] * COST_IN + u["output_tokens"] * COST_OUT) / 1e6, 4) if run.llm_mode == "live" else None
     return d
 
 
 @app.post("/api/runs")
-async def create_run(body: NewRun):
+async def create_run(body: NewRun, user: dict = Depends(need("run_analysis"))):
     h = body.hypothesis.strip()
     if not 10 <= len(h) <= 1000:
         raise HTTPException(400, "Write a hypothesis between 10 and 1,000 characters.")
+    ep = await asyncio.to_thread(policy.effective, user)
+    if not ep.actions.get("run"):
+        audit.record("run.start", user=user, resource="", decision="deny", reason="run action revoked for this user")
+        raise HTTPException(403, "Running analyses is switched off for your account.")
     if settings.llm_mode == "live" and store.runs_today() >= settings.max_runs_per_day:
         raise HTTPException(429, f"Daily limit of {settings.max_runs_per_day} live runs reached. Try again tomorrow.")
-    run = store.create(h, get_role(body.role).key)
+    run = store.create(h, ep.key, user["id"])
     run.llm_mode = settings.llm_mode
-    task = asyncio.create_task(execute_run(run))
+    audit.record("run.start", user=user, resource=run.id, decision="allow", question=redactor.text(h), role=ep.key)
+    task = asyncio.create_task(execute_run(run, user))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
     return {"id": run.id}
 
 
 @app.get("/api/runs")
-async def list_runs():
+async def list_runs(scope: str = "mine", user: dict = Depends(me)):
+    everyone = scope == "all" and user["role"] in ("admin", "reviewer")
+    names = {u["id"]: u["name"] for u in await asyncio.to_thread(appdb.get_all, appdb.users)} if everyone else {}
     return [{"id": r.id, "hypothesis": r.hypothesis, "role": r.role, "status": r.status, "created_at": r.created_at,
-             "verdict": (r.report or {}).get("verdict"), "llm_mode": r.llm_mode} for r in store.list()[:50]]
+             "verdict": (r.report or {}).get("verdict"), "llm_mode": r.llm_mode, "owner": names.get(r.user_id)}
+            for r in store.list(None if everyone else user["id"])[:100]]
+
+
+def _run_or_404(run_id: str, user: dict):
+    run = store.get(run_id)
+    if not run or not _can_see(user, run):
+        raise HTTPException(404, "Run not found")
+    return run
 
 
 @app.get("/api/runs/{run_id}")
-async def get_run(run_id: str, after: int = 0):
-    run = store.get(run_id)
-    if not run:
-        raise HTTPException(404, "Run not found")
-    return _public(run, after=after)
+async def get_run(run_id: str, after: int = 0, user: dict = Depends(me)):
+    return _public(_run_or_404(run_id, user), after=after)
 
 
 @app.get("/api/runs/{run_id}/score")
-async def score(run_id: str):
-    run = store.get(run_id)
-    if not run or not run.report:
+async def score(run_id: str, user: dict = Depends(me)):
+    run = _run_or_404(run_id, user)
+    if not run.report:
         raise HTTPException(404, "No finished report for this run")
     return {"score": spike.score_run(run.report, run.queries)}
 
 
-# ------------------------------------------------------------------ admin (simulated role, Phase 0)
-
-@app.get("/api/admin/overview", dependencies=[Depends(require_admin)])
-async def overview():
-    d = dictionary()
-    counts = await asyncio.to_thread(db.table_counts)
-    connectors = [
-        {"name": "NovaCart warehouse", "type": f"SQL ({settings.data_dialect})", "category": "Transactions and clickstream",
-         "status": "connected", "detail": "Synthetic demo data, read-only connection", "tables": counts},
-        {"name": "Granola", "type": "REST API", "category": "Sales and CS calls", "status": "connected" if settings.granola_mode == "live" else "fixture",
-         "detail": ("Live API with Bearer key" if settings.granola_mode == "live" else "Granola-shaped fixtures. Set GRANOLA_API_KEY for the live API."), "tables": {}},
-    ]
-    planned = ["Snowflake", "Databricks", "AWS Athena", "AWS Redshift", "Mixpanel", "Amplitude", "Hotjar", "Zendesk", "Freshdesk"]
-    return {
-        "connectors": connectors, "planned_connectors": planned,
-        "dictionary": {t: {"description": v["description"], "status": v["status"],
-                           "columns": [{"name": c, "description": cv["description"], "pii": bool(cv.get("pii"))}
-                                       for c, cv in v["columns"].items()]} for t, v in d["tables"].items()},
-        "metrics": d["metrics"], "roles": all_roles(),
-        "runs": {"total": len(store.list())},
-    }
+@app.get("/api/runs/{run_id}/export")
+async def export_run(run_id: str, user: dict = Depends(me)):
+    run = _run_or_404(run_id, user)
+    ep = await asyncio.to_thread(policy.effective, user)
+    if not ep.actions.get("export") or "export" not in policy.ROLES[ep.key]["permissions"]:
+        audit.record("run.export", user=user, resource=run.id, decision="deny")
+        raise HTTPException(403, "Exporting reports is not allowed for your account.")
+    if not run.report:
+        raise HTTPException(404, "No finished report for this run")
+    audit.record("run.export", user=user, resource=run.id, decision="allow", format="md")
+    return PlainTextResponse(exports.report_markdown(run.to_dict(False)),
+                             headers={"Content-Disposition": f'attachment; filename="neocortex-report-{run.id}.md"'})
 
 
-@app.get("/api/admin/spike", dependencies=[Depends(require_admin)])
-async def spike_last():
-    return _spike_cache
+# ------------------------------------------------------------------ admin: users and policy
+
+class NewUser(BaseModel):
+    email: str
+    name: str = Field(min_length=1, max_length=120)
+    role: str
+    password: str
 
 
-@app.post("/api/admin/spike", dependencies=[Depends(require_admin)])
-async def spike_run():
-    from .runs import now_iso
+class UserPatch(BaseModel):
+    name: str | None = None
+    role: str | None = None
+    status: str | None = None
+    password: str | None = None
+    policy: dict | None = None
+    identities: dict | None = None
+
+
+def _user_public(u: dict) -> dict:
+    d = public_user(u)
+    d.update(policy=appdb.jloads(u["policy_json"]), identities=appdb.jloads(u["identities_json"]),
+             last_login_at=u["last_login_at"].isoformat() if u.get("last_login_at") else None,
+             created_at=u["created_at"].isoformat() if u.get("created_at") else None)
+    return d
+
+
+def _admins_left(excluding: str) -> int:
+    return len([u for u in appdb.get_all(appdb.users) if u["role"] == "admin" and u["status"] == "active" and u["id"] != excluding])
+
+
+@app.get("/api/admin/users")
+async def users_list(user: dict = Depends(need("manage_users"))):
+    return {"users": [_user_public(u) for u in await asyncio.to_thread(appdb.get_all, appdb.users, appdb.users.c.created_at)],
+            "roles": policy.matrix(), "permissions": policy.PERMISSIONS, "field_modes": list(policy.FIELD_MODES)}
+
+
+@app.post("/api/admin/users")
+async def users_create(body: NewUser, actor: dict = Depends(need("manage_users"))):
+    email = body.email.strip().lower()
+    if not EMAIL_RE.match(email):
+        raise HTTPException(400, "Enter a valid email address.")
+    if body.role not in policy.ROLES:
+        raise HTTPException(400, "Unknown role.")
+    if (p := security.password_problem(body.password)):
+        raise HTTPException(400, p)
+    if appdb.get_one(appdb.users, email=email):
+        raise HTTPException(409, "A user with that email already exists.")
+    u = await asyncio.to_thread(_create_user, email, body.name.strip(), body.role, body.password)
+    audit.record("user.create", user=actor, resource=email, decision="allow", role=body.role)
+    return _user_public(u)
+
+
+@app.patch("/api/admin/users/{uid}")
+async def users_update(uid: str, body: UserPatch, actor: dict = Depends(need("manage_users"))):
+    target = appdb.get_one(appdb.users, id=uid)
+    if not target:
+        raise HTTPException(404, "User not found.")
+    vals: dict = {}
+    changes: dict = {}
+    if body.name is not None:
+        vals["name"] = body.name.strip()[:120]
+    if body.role is not None:
+        if body.role not in policy.ROLES:
+            raise HTTPException(400, "Unknown role.")
+        if target["role"] == "admin" and body.role != "admin" and _admins_left(uid) == 0:
+            raise HTTPException(400, "There must be at least one active admin.")
+        vals["role"] = body.role
+        changes["role"] = [target["role"], body.role]
+    if body.status is not None:
+        if body.status not in ("active", "disabled"):
+            raise HTTPException(400, "Status must be active or disabled.")
+        if body.status == "disabled" and (uid == actor["id"] or (target["role"] == "admin" and _admins_left(uid) == 0)):
+            raise HTTPException(400, "You cannot disable yourself or the last admin.")
+        vals["status"] = body.status
+        changes["status"] = [target["status"], body.status]
+    if body.password:
+        if (p := security.password_problem(body.password)):
+            raise HTTPException(400, p)
+        vals["password_hash"] = security.hash_password(body.password)
+        changes["password"] = "reset"
+    if body.policy is not None:
+        try:
+            clean = policy.validate_policy(body.policy)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        vals["policy_json"] = __import__("json").dumps(clean)
+        changes["policy"] = {"before": appdb.jloads(target["policy_json"]), "after": clean}
+    if body.identities is not None:
+        ids = {}
+        for cid, v in body.identities.items():
+            if not connectors.get(cid):
+                raise HTTPException(400, f"Unknown connector: {cid}")
+            role = (v or {}).get("db_role", "").strip()
+            if role and not re.match(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$", role):
+                raise HTTPException(400, "Database role: letters, digits and underscores only.")
+            ids[cid] = {"db_role": role}
+        vals["identities_json"] = __import__("json").dumps(ids)
+        changes["identities"] = ids
+    if not vals:
+        return _user_public(target)
+    with appdb.engine().begin() as c:
+        c.execute(update(appdb.users).where(appdb.users.c.id == uid).values(**vals))
+    if "password_hash" in vals or vals.get("status") == "disabled" or "role" in vals:
+        security.end_all_sessions(uid)
+    audit.record("policy.update" if "policy_json" in vals or "identities_json" in vals else "user.update",
+                 user=actor, resource=target["email"], decision="allow", **changes)
+    return _user_public(appdb.get_one(appdb.users, id=uid))
+
+
+@app.get("/api/admin/users/{uid}/preview")
+async def users_preview(uid: str, actor: dict = Depends(need("manage_users"))):
+    target = appdb.get_one(appdb.users, id=uid)
+    if not target:
+        raise HTTPException(404, "User not found.")
+    ep = await asyncio.to_thread(policy.effective, target)
+    audit.record("policy.preview", user=actor, resource=target["email"], decision="info")
+    return await asyncio.to_thread(policy.preview_tree, ep)
+
+
+# ------------------------------------------------------------------ admin: connectors
+
+class ConnCreate(BaseModel):
+    kind: str
+    name: str
+    values: dict = {}
+    access_mode: str = "manual"
+
+
+class ConnPatch(BaseModel):
+    name: str | None = None
+    values: dict | None = None
+    access_mode: str | None = None
+    enabled: bool | None = None
+    clear_secrets: list[str] | None = None
+
+
+class Exposure(BaseModel):
+    exposure: dict[str, list[str]]
+
+
+class Approval(BaseModel):
+    approved: bool
+    accept_terms: bool = False
+
+
+def _cerr(e: Exception) -> HTTPException:
+    return HTTPException(400, str(e))
+
+
+@app.get("/api/admin/connectors")
+async def connectors_list(user: dict = Depends(need("manage_connectors"))):
+    recs = await asyncio.to_thread(connectors.list_all)
+    return {"connectors": [connectors.public(r) for r in recs], "catalog": connectors.catalog(),
+            "categories": connectors.CATEGORIES, "cloud_mode": settings.llm_mode == "live"}
+
+
+@app.post("/api/admin/connectors")
+async def connectors_create(body: ConnCreate, user: dict = Depends(need("manage_connectors"))):
+    try:
+        rec = await asyncio.to_thread(connectors.create, body.kind, body.name, body.values, body.access_mode, user)
+    except connectors.ConnectorError as e:
+        raise _cerr(e) from e
+    audit.record("connector.create", user=user, resource=rec["name"], decision="allow", kind=rec["kind"],
+                 access_mode=rec["access_mode"], fields_set=sorted(body.values))
+    return connectors.public(rec)
+
+
+@app.patch("/api/admin/connectors/{cid}")
+async def connectors_update(cid: str, body: ConnPatch, user: dict = Depends(need("manage_connectors"))):
+    rec = connectors.get(cid)
+    if not rec:
+        raise HTTPException(404, "Connector not found.")
+    try:
+        if body.enabled is not None:
+            rec = connectors.set_enabled(cid, body.enabled)
+            audit.record("connector.enable" if body.enabled else "connector.disable", user=user, resource=rec["name"], decision="allow")
+        if any(x is not None for x in (body.name, body.values, body.access_mode, body.clear_secrets)):
+            rec = await asyncio.to_thread(connectors.edit, cid, name=body.name, values=body.values,
+                                          access_mode=body.access_mode, clear_secrets=body.clear_secrets)
+            rotated = sorted(k for k in (body.values or {}) if k in {f.name for f in connectors.REGISTRY[rec["kind"]].fields if f.secret})
+            audit.record("connector.update", user=user, resource=rec["name"], decision="allow",
+                         fields=sorted(body.values or {}), secrets_rotated=rotated, secrets_revoked=body.clear_secrets or [],
+                         access_mode=body.access_mode)
+    except connectors.ConnectorError as e:
+        raise _cerr(e) from e
+    return connectors.public(rec)
+
+
+@app.delete("/api/admin/connectors/{cid}")
+async def connectors_delete(cid: str, user: dict = Depends(need("manage_connectors"))):
+    rec = connectors.get(cid)
+    if not rec:
+        raise HTTPException(404, "Connector not found.")
+    connectors.delete(cid)
+    knowledge.delete_connector_entries(cid)
+    audit.record("connector.delete", user=user, resource=rec["name"], decision="allow", kind=rec["kind"])
+    return {"ok": True}
+
+
+@app.post("/api/admin/connectors/{cid}/test")
+async def connectors_test(cid: str, user: dict = Depends(need("manage_connectors"))):
+    try:
+        res = await asyncio.to_thread(connectors.run_test, cid)
+    except connectors.ConnectorError as e:
+        raise HTTPException(404, str(e)) from e
+    audit.record("connector.test", user=user, resource=connectors.get(cid)["name"], decision="allow" if res["ok"] else "info",
+                 ok=res["ok"], detail=res["detail"][:200])
+    return {**res, "connector": connectors.public(connectors.get(cid))}
+
+
+@app.get("/api/admin/connectors/{cid}/schema")
+async def connectors_schema(cid: str, refresh: bool = False, user: dict = Depends(need("manage_connectors"))):
+    rec = connectors.get(cid)
+    if not rec:
+        raise HTTPException(404, "Connector not found.")
+    try:
+        sch = await asyncio.to_thread(connectors.schema_of, rec, refresh)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Could not read the schema: {str(e).splitlines()[0][:200]}") from e
+    return {"schema": sch, "exposure": appdb.jloads(rec["exposure_json"])}
+
+
+@app.put("/api/admin/connectors/{cid}/exposure")
+async def connectors_exposure(cid: str, body: Exposure, user: dict = Depends(need("manage_connectors"))):
+    try:
+        rec = await asyncio.to_thread(connectors.set_exposure, cid, body.exposure)
+    except connectors.ConnectorError as e:
+        raise _cerr(e) from e
+    audit.record("connector.exposure", user=user, resource=rec["name"], decision="allow",
+                 tables=len(body.exposure), columns=sum(len(v) for v in body.exposure.values()))
+    return connectors.public(rec)
+
+
+@app.post("/api/admin/connectors/{cid}/cloud-approval")
+async def connectors_approval(cid: str, body: Approval, user: dict = Depends(need("manage_connectors"))):
+    rec = connectors.get(cid)
+    if not rec:
+        raise HTTPException(404, "Connector not found.")
+    if body.approved and not body.accept_terms:
+        raise HTTPException(400, "Read and accept the data-flow terms first.")
+    rec = connectors.set_cloud_approval(cid, body.approved)
+    audit.record("connector.cloud_approval", user=user, resource=rec["name"], decision="allow", approved=body.approved)
+    return connectors.public(rec)
+
+
+# ------------------------------------------------------------------ admin: audit, dictionary, spike
+
+@app.get("/api/admin/audit")
+async def audit_list(user: dict = Depends(need("view_audit")), limit: int = 50, offset: int = 0, who: str = "",
+                     action: str = "", decision: str = "", q: str = ""):
+    return await asyncio.to_thread(lambda: audit.query(min(limit, 200), offset, user=who or None, action=action or None,
+                                                       decision=decision or None, text=q or None))
+
+
+@app.get("/api/admin/audit/export.csv")
+async def audit_export(user: dict = Depends(need("view_audit")), who: str = "", action: str = "", decision: str = "", q: str = ""):
+    csv_text = await asyncio.to_thread(lambda: audit.export_csv(user=who or None, action=action or None,
+                                                                decision=decision or None, text=q or None))
+    audit.record("audit.export", user=user, decision="allow")
+    return PlainTextResponse(csv_text, media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="neocortex-audit.csv"'})
+
+
+@app.get("/api/admin/audit/verify")
+async def audit_verify(user: dict = Depends(need("view_audit"))):
+    return await asyncio.to_thread(audit.verify)
+
+
+# ---- data dictionary: warehouses, schemas, tables (default deny scope) -------------------------------------
+
+def _kerr(e: Exception) -> HTTPException:
+    return HTTPException(400, str(e))
+
+
+def _sql_connector(cid: str) -> dict:
+    rec = connectors.get(cid)
+    if not rec or not connectors.REGISTRY.get(rec["kind"]) or connectors.REGISTRY[rec["kind"]].category != "sql":
+        raise HTTPException(404, "Warehouse not found.")
+    return rec
+
+
+@app.get("/api/admin/dictionary/warehouses")
+async def dictionary_warehouses(user: dict = Depends(need("edit_dictionary"))):
+    """Every connected SQL warehouse. No network calls: this is the switcher at the top of the page."""
+    def build():
+        out = []
+        for r in connectors.list_all():
+            cls = connectors.REGISTRY.get(r["kind"])
+            if not cls or cls.category != "sql":
+                continue
+            exp_ = appdb.jloads(r["exposure_json"])
+            out.append({"id": r["id"], "name": r["name"], "label": cls.label, "enabled": bool(r["enabled"]),
+                        "primary": connectors.is_primary(r), "home_schema": connectors.home_schema(r),
+                        "synthetic": connectors.is_synthetic(r), "tables_in_scope": len(exp_),
+                        "last_test_ok": r.get("last_test_ok")})
+        return out
+    return {"warehouses": await asyncio.to_thread(build)}
+
+
+@app.get("/api/admin/dictionary/{cid}")
+async def dictionary_view(cid: str, refresh: bool = False, user: dict = Depends(need("edit_dictionary"))):
+    """One warehouse: every schema and table it can see, what is in scope, and the dictionary text for each table."""
+    rec = _sql_connector(cid)
+
+    def build():
+        cat = connectors.catalog_of(rec, refresh)
+        home = connectors.home_schema(rec)
+        scope = {(i["schema"], i["table"]): i["columns"] for i in connectors.scope_of(rec)}
+        chosen_by_name = {t: s for (s, t) in scope}
+        entries = knowledge.table_entries(cid)
+        schemas, tables = [], []
+        for sch in sorted(cat, key=lambda x: (x != home, x)):
+            n_in = 0
+            for tbl, cols in sorted(cat[sch].items()):
+                exposed = scope.get((sch, tbl))
+                shadow = chosen_by_name.get(tbl) if exposed is None and chosen_by_name.get(tbl) not in (None, sch) else None
+                e = entries.get((sch, tbl)) or {}
+                n_in += 1 if exposed is not None else 0
+                tables.append({
+                    "schema": sch, "name": tbl, "in_scope": exposed is not None, "name_taken_by": shadow,
+                    "description": e.get("description", ""), "status": e.get("status", "Draft") if e else "Undocumented",
+                    "documented": bool(e), "updated_at": e.get("updated_at"), "updated_by": e.get("updated_by"),
+                    "columns": [{"name": c["name"], "type": c["type"], "in_scope": exposed is not None and c["name"] in exposed,
+                                 "description": (e.get("columns", {}).get(c["name"]) or {}).get("description", ""),
+                                 "pii": bool((e.get("columns", {}).get(c["name"]) or {}).get("pii"))} for c in cols]})
+            schemas.append({"name": sch, "home": sch == home, "tables": len(cat[sch]), "in_scope": n_in})
+        return {"warehouse": {"id": rec["id"], "name": rec["name"], "kind": rec["kind"], "enabled": bool(rec["enabled"]),
+                              "primary": connectors.is_primary(rec), "home_schema": home,
+                              "access_mode": rec["access_mode"], "synthetic": connectors.is_synthetic(rec)},
+                "schemas": schemas, "tables": tables,
+                "can_scope": "manage_connectors" in policy.ROLES[user["role"]]["permissions"]}
+    try:
+        return await asyncio.to_thread(build)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Could not read this warehouse: {str(e).splitlines()[0][:200] if str(e) else type(e).__name__}") from e
+
+
+class ScopeItem(BaseModel):
+    schema_name: str
+    table: str
+    columns: list[str] | None = None        # None = every column
+
+
+class ScopeBody(BaseModel):
+    tables: list[ScopeItem]
+
+
+@app.put("/api/admin/dictionary/{cid}/scope")
+async def dictionary_scope(cid: str, body: ScopeBody, user: dict = Depends(need("manage_connectors"))):
+    """Choose the schema x table combinations (and columns) agents may use. Everything else stays invisible."""
+    rec = _sql_connector(cid)
+    try:
+        rec = await asyncio.to_thread(connectors.set_scope, cid, [
+            {"schema": i.schema_name, "table": i.table, "columns": i.columns} for i in body.tables])
+    except connectors.ConnectorError as e:
+        raise _cerr(e) from e
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Could not read this warehouse: {str(e).splitlines()[0][:200]}") from e
+    audit.record("connector.scope", user=user, resource=rec["name"], decision="allow", tables=len(body.tables),
+                 schemas=sorted({i.schema_name for i in body.tables}))
+    return connectors.public(rec)
+
+
+class ColumnNote(BaseModel):
+    description: str = ""
+    pii: bool = False
+
+
+class TableNote(BaseModel):
+    description: str = ""
+    status: str = "Draft"
+    columns: dict[str, ColumnNote] = {}
+
+
+@app.put("/api/admin/dictionary/{cid}/tables/{schema_name}/{table}")
+async def dictionary_save_table(cid: str, schema_name: str, table: str, body: TableNote,
+                                user: dict = Depends(need("edit_dictionary"))):
+    rec = _sql_connector(cid)
+    cat = await asyncio.to_thread(connectors.catalog_of, rec)
+    if table not in cat.get(schema_name, {}):
+        raise HTTPException(404, "That table was not found in this warehouse. Refresh and try again.")
+    valid = {c["name"] for c in cat[schema_name][table]}
+    unknown = [c for c in body.columns if c not in valid]
+    if unknown:
+        raise HTTPException(400, f"Unknown column(s): {', '.join(unknown)}")
+    try:
+        entry = await asyncio.to_thread(
+            knowledge.save_table, cid, schema_name, table, description=body.description, status=body.status,
+            columns={k: v.model_dump() for k, v in body.columns.items()}, user_email=user["email"])
+    except knowledge.KnowledgeError as e:
+        raise _kerr(e) from e
+    audit.record("dictionary.save", user=user, resource=f"{rec['name']}:{schema_name}.{table}", decision="allow",
+                 status=body.status, columns=len(body.columns))
+    return entry
+
+
+@app.post("/api/admin/connectors/{cid}/primary")
+async def connectors_primary(cid: str, user: dict = Depends(need("manage_connectors"))):
+    """Choose which connected warehouse agents analyse. One per category: today agents use one warehouse per run."""
+    try:
+        rec = await asyncio.to_thread(connectors.set_primary, cid)
+    except connectors.ConnectorError as e:
+        raise _cerr(e) from e
+    audit.record("connector.primary", user=user, resource=rec["name"], decision="allow")
+    return connectors.public(rec)
+
+
+# ---- metric definitions by business area -------------------------------------------------------------------
+
+def _can_approve(user: dict) -> bool:
+    return "approve_metrics" in policy.ROLES.get(user["role"], policy.ROLES["pm"])["permissions"]
+
+
+class AreaBody(BaseModel):
+    name: str | None = None
+    description: str | None = None
+
+
+class MetricBody(BaseModel):
+    area_id: str | None = None
+    name: str | None = None
+    definition: str | None = None
+    status: str | None = None
+    owner: str | None = None
+    grain: str | None = None
+    caveat: str | None = None
+
+
+@app.get("/api/admin/metrics")
+async def metrics_list(user: dict = Depends(need("edit_dictionary"))):
+    return {"areas": await asyncio.to_thread(knowledge.list_areas), "can_approve": _can_approve(user),
+            "statuses": list(knowledge.STATUSES)}
+
+
+@app.post("/api/admin/metrics/areas")
+async def metrics_area_create(body: AreaBody, user: dict = Depends(need("edit_dictionary"))):
+    try:
+        a = await asyncio.to_thread(knowledge.create_area, body.name or "", body.description or "", user["email"])
+    except knowledge.KnowledgeError as e:
+        raise _kerr(e) from e
+    audit.record("metric_area.create", user=user, resource=a["name"], decision="allow")
+    return a
+
+
+@app.patch("/api/admin/metrics/areas/{aid}")
+async def metrics_area_update(aid: str, body: AreaBody, user: dict = Depends(need("edit_dictionary"))):
+    try:
+        a = await asyncio.to_thread(knowledge.update_area, aid, name=body.name, description=body.description)
+    except knowledge.KnowledgeError as e:
+        raise _kerr(e) from e
+    audit.record("metric_area.update", user=user, resource=a["name"], decision="allow")
+    return a
+
+
+@app.delete("/api/admin/metrics/areas/{aid}")
+async def metrics_area_delete(aid: str, user: dict = Depends(need("edit_dictionary"))):
+    a = appdb.get_one(appdb.metric_areas, id=aid)
+    try:
+        await asyncio.to_thread(knowledge.delete_area, aid)
+    except knowledge.KnowledgeError as e:
+        raise _kerr(e) from e
+    audit.record("metric_area.delete", user=user, resource=a["name"] if a else aid, decision="allow")
+    return {"ok": True}
+
+
+@app.post("/api/admin/metrics")
+async def metrics_create(body: MetricBody, user: dict = Depends(need("edit_dictionary"))):
+    try:
+        m = await asyncio.to_thread(
+            knowledge.create_metric, body.area_id or "", body.model_dump(exclude={"area_id"}, exclude_none=True),
+            user_email=user["email"], can_approve=_can_approve(user))
+    except knowledge.KnowledgeError as e:
+        raise _kerr(e) from e
+    audit.record("metric.create", user=user, resource=m["name"], decision="allow", status=m["status"])
+    return m
+
+
+@app.patch("/api/admin/metrics/{mid}")
+async def metrics_update(mid: str, body: MetricBody, user: dict = Depends(need("edit_dictionary"))):
+    try:
+        m = await asyncio.to_thread(knowledge.update_metric, mid, body.model_dump(exclude_none=True),
+                                    user_email=user["email"], can_approve=_can_approve(user))
+    except knowledge.KnowledgeError as e:
+        raise _kerr(e) from e
+    audit.record("metric.update", user=user, resource=m["name"], decision="allow", status=m["status"])
+    return m
+
+
+@app.delete("/api/admin/metrics/{mid}")
+async def metrics_delete(mid: str, user: dict = Depends(need("edit_dictionary"))):
+    try:
+        m = await asyncio.to_thread(knowledge.delete_metric, mid)
+    except knowledge.KnowledgeError as e:
+        raise _kerr(e) from e
+    audit.record("metric.delete", user=user, resource=m["name"], decision="allow")
+    return {"ok": True}
+
+
+@app.get("/api/admin/spike")
+async def spike_last(user: dict = Depends(need("manage_connectors"))):
+    return {**_spike_cache, "langfuse": tracing.enabled(), "langfuse_host": settings.langfuse_host if tracing.enabled() else None}
+
+
+@app.post("/api/admin/spike")
+async def spike_run(user: dict = Depends(need("manage_connectors"))):
     results = await spike.run_all()
     tracing.flush()
     _spike_cache.update(results=results, at=now_iso())
+    audit.record("spike.run", user=user, decision="info", failed=[r["id"] for r in results if r["status"] == "fail"])
     return _spike_cache
 
 

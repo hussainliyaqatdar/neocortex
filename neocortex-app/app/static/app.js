@@ -1,5 +1,5 @@
 // NeoCortex Ask workspace. All dynamic text goes through esc() before it is placed into HTML.
-let CFG, ROLE;
+let CFG, ME;
 const RUNS = {};            // run id -> latest data from the API
 const TURNS = [];           // turns shown in the thread
 let drawer = { run: null, tab: 'report' };
@@ -11,32 +11,28 @@ const CKIND = { High: 'ok', Medium: 'info', Low: 'warn' };
 const dotClass = (r) => r.status === 'running' || r.status === 'queued' ? 'running' : r.status === 'failed' ? 'failed' : (r.verdict || '').split(' ')[0];
 
 (async function init() {
-  CFG = await boot('ask', { chrome: false });
+  CFG = await boot();
   if (!CFG) return;
-  ROLE = CFG.roles.find(r => r.key === store.role);
-  $('#role').innerHTML = CFG.roles.map(r => `<option value="${esc(r.key)}" ${r.key === store.role ? 'selected' : ''}>${esc(r.label)}</option>`).join('');
-  $('#avatar').textContent = ROLE.label[0];
-  $('#role').onchange = (e) => { store.role = e.target.value; location.hash = ''; location.reload(); };
-  if (!ROLE.can_admin) $('#adminlink').hidden = true;
-  const live = CFG.llm_mode === 'live';
-  $('#modeline').innerHTML = live
-    ? `<span class="badge live">Live</span> ${esc(CFG.model)}${CFG.langfuse ? ' &middot; traced' : ''}`
-    : `<span class="badge">Demo mode</span> scripted model, real tools`;
-  $('#modeline').title = live ? `${CFG.runs_today}/${CFG.max_runs_per_day} live runs today` :
-    'No API key set, so a scripted model drives the agent. Tools, database, sandbox, redaction and the verifier are real.';
-  const src = [['Warehouse', ROLE.sources.sql], ['Tickets', ROLE.tables.includes('support_tickets')], ['Calls (Granola)', ROLE.sources.calls]];
-  $('#crow').innerHTML = src.map(([n, on]) => `<span class="chip ${on ? '' : 'off'}" title="${on ? 'Available to your role' : 'Not available to your role'}"><i></i>${esc(n)}</span>`).join('') +
+  ME = await api('/api/me');
+  wireSidebar();
+  const canRun = CFG.user.permissions.includes('run_analysis') && ME.actions.run;
+  const src = [['Warehouse', ME.sources.warehouse], ['Tickets', ME.sources.tickets], ['Calls (Granola)', ME.sources.calls]];
+  $('#crow').innerHTML = src.map(([n, on]) => `<span class="chip ${on ? '' : 'off'}" title="${on ? 'Available to you' : 'Not available to you'}"><i></i>${esc(n)}</span>`).join('') +
     `<button class="send" id="send" aria-label="Run analysis">&#8593;</button>`;
+  if (!canRun) {
+    $('#hyp').disabled = true; $('#send').disabled = true;
+    $('#hyp').placeholder = 'Your account can read reports but cannot start analyses.';
+  }
   const tags = ['Funnel', 'Voice of customer', 'Segments'];
   $('#examples').innerHTML = CFG.examples.map((e, i) => `<button class="ex"><span class="k">${tags[i % 3]}</span><span>${esc(e)}</span></button>`).join('');
-  document.querySelectorAll('.ex').forEach((b, i) => b.onclick = () => { $('#hyp').value = CFG.examples[i]; grow(); $('#hyp').focus(); });
+  if (canRun) document.querySelectorAll('.ex').forEach((b, i) => b.onclick = () => { $('#hyp').value = CFG.examples[i]; grow(); $('#hyp').focus(); });
+  if (ME.notes && ME.notes.length) $('.hint').textContent = ME.notes[0];
 
   $('#send').onclick = send;
   const ta = $('#hyp');
   ta.addEventListener('input', grow);
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
   $('#new').onclick = newThread;
-  $('#sidebtn').onclick = () => { const a = $('#app'); window.innerWidth <= 1000 ? a.classList.toggle('side-show') : a.classList.toggle('side-collapsed'); };
   $('#searchbtn').onclick = () => { const b = $('#searchbox'); b.hidden = !b.hidden; if (!b.hidden) $('#q').focus(); renderHistory(); };
   $('#q').oninput = renderHistory;
   document.addEventListener('keydown', e => e.key === 'Escape' && closeDrawer());
@@ -77,7 +73,7 @@ async function send() {
   if (h.length < 10) { $('#hyp').focus(); return flash('Write a hypothesis of at least 10 characters.'); }
   $('#send').disabled = true;
   try {
-    const { id } = await api('/api/runs', { method: 'POST', body: { hypothesis: h, role: store.role } });
+    const { id } = await api('/api/runs', { method: 'POST', body: { hypothesis: h } });
     $('#hyp').value = ''; grow();
     startTurn(id, h);
     loadHistory();
@@ -159,12 +155,14 @@ function finish(t, d) {
     <button class="rcard" data-open><div class="tile">&#9638;</div><div><div class="tt">Hypothesis report</div>
       <div class="ss"><span class="pill ${VKIND[r.verdict] || 'gray'}">${esc(r.verdict)}</span> <span class="pill ${CKIND[r.confidence] || 'gray'}">${esc(r.confidence)} confidence</span> &nbsp;${v.verified}/${v.total_claims} numbers verified</div></div>
       <span class="go">Open &#8250;</span></button>
-    <div class="meta"><button data-copy>Copy report</button><button data-dl>Download .md</button>
+    <div class="meta">${CAN_EXPORT() ? '<button data-copy>Copy report</button><button data-dl>Download .md</button>' : ''}
       ${d.trace_url ? `<a href="${esc(d.trace_url)}" target="_blank" rel="noopener">View trace</a>` : ''}
       <span>${d.usage.requests} model calls${d.cost_usd_est != null ? ', est. $' + d.cost_usd_est : ''}</span></div>`;
   ans.querySelector('[data-open]').onclick = () => openDrawer(t.id, 'report');
-  ans.querySelector('[data-copy]').onclick = (e) => { navigator.clipboard?.writeText(toMarkdown(d)); e.target.textContent = 'Copied'; setTimeout(() => e.target.textContent = 'Copy report', 1500); };
-  ans.querySelector('[data-dl]').onclick = () => download(d);
+  if (CAN_EXPORT()) {
+    ans.querySelector('[data-copy]').onclick = (e) => copyReport(d, e.target);
+    ans.querySelector('[data-dl]').onclick = () => download(d);
+  }
   if (TURNS[TURNS.length - 1] === t) openDrawer(t.id, 'report');
   scrollEnd();
 }
@@ -184,14 +182,16 @@ function renderDrawer(focusId) {
   const d = RUNS[drawer.run], r = d.report, nEv = Object.keys(d.queries || {}).length;
   const tabs = [['report', 'Report'], ['evidence', `Evidence<span class="n">${nEv}</span>`], ['audit', 'Audit']];
   $('#drawer').innerHTML = `<div class="d-hd"><div class="tile">&#9638;</div><div class="dt"><b>Hypothesis report</b><span>${esc(d.hypothesis.slice(0, 90))}</span></div>
-      <button class="iconbtn" data-act="copy" title="Copy as Markdown">&#10064;</button><button class="iconbtn" data-act="dl" title="Download">&#8681;</button><button class="iconbtn" data-act="close" title="Close">&#10005;</button></div>
+      ${CAN_EXPORT() ? '<button class="iconbtn" data-act="copy" title="Copy as Markdown">&#10064;</button><button class="iconbtn" data-act="dl" title="Download">&#8681;</button>' : ''}<button class="iconbtn" data-act="close" title="Close">&#10005;</button></div>
     <div class="d-tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${drawer.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     <div class="d-bd" id="dbd">${drawer.tab === 'report' ? reportTab(d) : drawer.tab === 'evidence' ? evidenceTab(d) : auditTab(d)}</div>`;
   const dr = $('#drawer');
   dr.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { drawer.tab = b.dataset.tab; renderDrawer(); });
   dr.querySelector('[data-act=close]').onclick = closeDrawer;
-  dr.querySelector('[data-act=dl]').onclick = () => download(d);
-  dr.querySelector('[data-act=copy]').onclick = (e) => { navigator.clipboard?.writeText(toMarkdown(d)); e.currentTarget.innerHTML = '&#10003;'; setTimeout(() => e.currentTarget.innerHTML = '&#10064;', 1200); };
+  if (CAN_EXPORT()) {
+    dr.querySelector('[data-act=dl]').onclick = () => download(d);
+    dr.querySelector('[data-act=copy]').onclick = (e) => copyReport(d, e.currentTarget, true);
+  }
   dr.querySelectorAll('.cite').forEach(b => b.onclick = () => { drawer.tab = 'evidence'; renderDrawer(b.dataset.q); });
   dr.querySelectorAll('.ev-h').forEach(h => h.onclick = () => h.parentElement.classList.toggle('open'));
   const sb = dr.querySelector('#scorebtn'); if (sb) sb.onclick = () => ground(d, dr.querySelector('#scorebox'));
@@ -236,7 +236,7 @@ function auditTab(d) {
   const v = d.verification, u = d.usage;
   return `<div class="rp"><h2>Number verification</h2><p>${v.verified} of ${v.total_claims} claims matched the cited query result (${Math.round(v.coverage * 100)}%). ${v.passed ? '<span class="pill ok">Passed</span>' : '<span class="pill warn">Needs review</span>'}</p>
     ${(v.unverified || []).map(b => `<div class="gapnote">${esc(b.text)}: ${esc(b.problem)}</div>`).join('')}
-    <h2>Run details</h2><table class="t"><tr><th>Model</th><td>${esc(d.model)} (${esc(d.llm_mode)})</td></tr><tr><th>Role</th><td>${esc(d.role)}</td></tr>
+    <h2>Run details</h2><table class="t"><tr><th>Model</th><td>${esc(d.model)} (${esc(d.llm_mode)})</td></tr><tr><th>Access profile</th><td>${esc(d.role)}</td></tr>
       <tr><th>Model calls</th><td>${u.requests}</td></tr><tr><th>Tokens</th><td>${fmt(u.input_tokens)} in, ${fmt(u.output_tokens)} out</td></tr>
       ${d.cost_usd_est != null ? `<tr><th>Est. cost</th><td>$${d.cost_usd_est}</td></tr>` : ''}<tr><th>Duration</th><td>${d.elapsed_s}s</td></tr>
       <tr><th>Trace</th><td>${d.trace_url ? `<a href="${esc(d.trace_url)}" target="_blank" rel="noopener">Open in Langfuse</a>` : 'Not configured'}</td></tr></table>
@@ -249,18 +249,23 @@ async function ground(d, box) {
     `<table class="t"><tr><th>Metric</th><th>Agent</th><th>Truth</th><th></th></tr>${score.rows.map(x => `<tr><td>${esc(x.metric)}</td><td>${fmt(x.got)}</td><td>${fmt(x.truth)}</td><td><span class="pill ${x.ok ? 'ok' : 'bad'}">${x.ok ? 'match' : 'off'}</span></td></tr>`).join('')}</table><p class="mut">${esc(score.tolerance_note)}</p>`;
 }
 
-/* ------------------------------------------------------------ export */
-function toMarkdown(d) {
-  const r = d.report, s = r.sizing;
-  let m = `# ${r.headline}\n\n**${r.verdict}** · ${r.confidence} confidence · ${d.verification.verified}/${d.verification.total_claims} numbers verified\n\nHypothesis: ${d.hypothesis}\n\n${r.recommendation_summary}\n\n`;
-  if (s.can_size && s.unit_orders) m += `## Impact sizing\n\n| Case | Lost orders | Revenue (USD) |\n|---|---|---|\n${['low', 'base', 'high'].map(k => `| ${k} | ${s.unit_orders[k]} | ${s.unit_revenue[k]} |`).join('\n')}\n\n${s.formula}\n\n`;
-  m += `## Evidence\n\n` + r.evidence.map(e => `### ${e.title}\n${e.claims.map(c => `- ${c.text} [${c.query_id}]`).join('\n')}`).join('\n\n');
-  m += `\n\n## Recommendations\n\n` + r.recommendations.map((x, i) => `${i + 1}. **${x.title}**. Impact: ${x.impact} Effort: ${x.effort} Risks: ${x.risks} Validate: ${x.validation}`).join('\n');
-  m += `\n\n## Limitations\n\n` + r.limitations.map(l => `- ${l}`).join('\n') + '\n';
-  return m;
+/* ------------------------------------------------------------ export (checked and logged on the server) */
+const CAN_EXPORT = () => CFG.user.permissions.includes('export') && ME.actions.export;
+async function reportText(d) {
+  const r = await fetch(`/api/runs/${d.id}/export`, { headers: { 'x-nc-csrf': '1' } });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'Export is not allowed.');
+  return r.text();
 }
-function download(d) {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([toMarkdown(d)], { type: 'text/markdown' }));
-  a.download = `neocortex-report-${d.id}.md`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+async function copyReport(d, btn, icon) {
+  try {
+    await navigator.clipboard?.writeText(await reportText(d));
+    const old = btn.innerHTML; btn.innerHTML = icon ? '&#10003;' : 'Copied'; setTimeout(() => btn.innerHTML = old, 1400);
+  } catch (e) { toast(e.message, true); }
+}
+async function download(d) {
+  try {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([await reportText(d)], { type: 'text/markdown' }));
+    a.download = `neocortex-report-${d.id}.md`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  } catch (e) { toast(e.message, true); }
 }

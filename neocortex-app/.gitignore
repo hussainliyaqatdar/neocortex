@@ -10,3 +10,7 @@ runs_test/
 data/demo.db
 *.log
 .server.log
+data/app.db*
+data/secret.key
+data/*.db-shm
+data/*.db-wal

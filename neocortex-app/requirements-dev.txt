@@ -1,2 +1,3 @@
 -r requirements.txt
 pytest>=8
+pgserver>=0.1  # embedded PostgreSQL for the connector tests, no Docker needed

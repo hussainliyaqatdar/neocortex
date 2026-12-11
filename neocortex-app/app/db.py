@@ -7,7 +7,9 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
-from sqlalchemy import create_engine, inspect, text
+import hashlib
+
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 
 from . import seed
@@ -36,7 +38,13 @@ def read_engine() -> Engine:
     url = settings.data_database_url
     if settings.data_dialect == "sqlite":
         path = url.split("sqlite:///", 1)[1]
-        return create_engine(f"sqlite:///file:{path}?mode=ro&uri=true")
+        eng = create_engine(f"sqlite:///file:{path}?mode=ro&uri=true")
+
+        @event.listens_for(eng, "connect")
+        def _register(dbapi_conn, _):  # noqa: ANN001 - masking helper used by gateway-rewritten queries
+            dbapi_conn.create_function(
+                "nc_hash", 1, lambda v: None if v is None else hashlib.sha256(str(v).encode()).hexdigest()[:16])
+        return eng
     return create_engine(url, pool_pre_ping=True)
 
 

@@ -289,7 +289,7 @@ def _write_report(payload: dict) -> dict:
             except (json.JSONDecodeError, IndexError, KeyError):
                 pass
     missing_src = [s for s in ("tickets", "calls") if not any(f["source"] == s for f in findings.values())]
-    source_gaps = [g for g in gaps if not g.startswith("Restricted columns")]
+    source_gaps = [g for g in gaps if not g.startswith(("Restricted columns", "Masked columns"))]
 
     def section(source, title, ids):
         cl = [_claim(findings[i]) for i in ids if i in findings]

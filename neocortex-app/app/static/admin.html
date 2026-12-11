@@ -1,14 +1,31 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NeoCortex: Admin</title><link rel="stylesheet" href="/static/style.css"></head>
+<title>NeoCortex: Admin</title><link rel="stylesheet" href="/static/ask.css"></head>
 <body>
-<main>
-  <div class="tabs" id="tabs">
-    <button data-t="spike" class="on">Spike checks</button><button data-t="connectors">Connectors</button>
-    <button data-t="dict">Data dictionary</button><button data-t="access">Access (RBAC)</button><button data-t="traces">Traces and evals</button>
-  </div>
-  <div id="view"></div>
-</main>
+<div class="app" id="app">
+  <aside class="side">
+    <div class="brand"><div class="mark">N</div><b>Neo<span>Cortex</span></b></div>
+    <nav class="nav" id="adminnav">
+      <a href="/"><span class="ico">&#8592;</span>Back to Ask</a>
+      <div class="sect">Admin</div>
+    </nav>
+    <div class="recents"></div>
+    <div class="foot">
+      <div class="who" id="userbox"></div>
+      <div class="modeline" id="modeline"></div>
+    </div>
+  </aside>
+
+  <section class="main">
+    <div class="topbar">
+      <button class="iconbtn" id="sidebtn" aria-label="Toggle sidebar">&#9776;</button>
+      <div class="title" id="ttl">Admin</div>
+    </div>
+    <div class="scroller"><div class="page" id="page"></div></div>
+  </section>
+
+  <aside class="drawer" id="drawer"></aside>
+</div>
 <script src="/static/common.js"></script>
 <script src="/static/admin.js"></script>
 </body></html>

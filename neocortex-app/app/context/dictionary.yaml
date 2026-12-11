@@ -10,7 +10,7 @@ tables:
       id: {description: Customer id}
       name: {description: Full name, pii: true}
       email: {description: Email address, pii: true}
-      country: {description: Billing country code (US, UK, DE, CA, AU)}
+      country: {description: "Billing country code (US, UK, DE, CA, AU)"}
       signup_date: {description: Date the customer registered (YYYY-MM-DD)}
   sessions:
     description: One row per website or app session (stand-in for a clickstream tool such as Mixpanel or Amplitude).
@@ -46,10 +46,10 @@ tables:
       customer_id: {description: Joins to customers.id}
       created_at: {description: Order time}
       created_date: {description: Order date (YYYY-MM-DD)}
-      status: {description: delivered, cancelled, or refunded}
+      status: {description: "delivered, cancelled, or refunded"}
       subtotal: {description: Item total in USD}
       shipping_fee: {description: Shipping fee in USD}
-      total: {description: subtotal plus shipping_fee, in USD}
+      total: {description: "subtotal plus shipping_fee, in USD"}
       cancel_reason: {description: "Reason when status is cancelled: changed_mind, shipping_cost, late_delivery, payment_issue"}
   support_tickets:
     description: Customer support tickets (stand-in for Zendesk or Freshdesk). Body text can contain personal data.
@@ -63,7 +63,7 @@ tables:
       tag: {description: "Support tag: shipping_cost_surprise, coupon_code_issue, delivery_delay, payment_failed, wrong_item, other"}
       subject: {description: Ticket subject}
       body: {description: Ticket text}
-      status: {description: solved, open, or pending}
+      status: {description: "solved, open, or pending"}
       csat: {description: Customer satisfaction 1 to 5}
 
 metrics:

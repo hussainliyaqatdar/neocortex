@@ -70,11 +70,11 @@ def _normalise(note: dict, keywords: list[str], max_excerpts: int = 3) -> dict |
     }
 
 
-def _live_fetch(limit_notes: int = 10) -> list[dict]:
-    headers = {"Authorization": f"Bearer {settings.granola_api_key}"}
+def _live_fetch(limit_notes: int = 10, api_key: str = "", base_url: str = "") -> list[dict]:
+    headers = {"Authorization": f"Bearer {api_key or settings.granola_api_key}"}
     after = (datetime.now(timezone.utc) - timedelta(days=120)).strftime("%Y-%m-%d")
     out: list[dict] = []
-    with httpx.Client(base_url=settings.granola_base_url, headers=headers, timeout=20) as c:
+    with httpx.Client(base_url=base_url or settings.granola_base_url, headers=headers, timeout=20) as c:
         r = c.get("/notes", params={"created_after": after, "page_size": 30})
         if r.status_code in (401, 403):
             raise GranolaError(f"Granola rejected the key (HTTP {r.status_code}).")
@@ -90,26 +90,31 @@ def _live_fetch(limit_notes: int = 10) -> list[dict]:
     return out
 
 
-def search_notes(keywords: list[str], limit: int = 5) -> dict:
-    notes = _load_fixture() if settings.granola_mode == "fixture" else _live_fetch()
+def search_notes(keywords: list[str], limit: int = 5, api_key: str | None = None, base_url: str = "") -> dict:
+    """api_key=None uses the environment setting. api_key="" forces fixture mode."""
+    key = settings.granola_api_key if api_key is None else api_key
+    mode = "live" if key else "fixture"
+    notes = _live_fetch(api_key=key, base_url=base_url) if mode == "live" else _load_fixture()
     results = [r for r in (_normalise(n, keywords) for n in notes) if r]
     results.sort(key=lambda r: r["matches"], reverse=True)
     return {
-        "mode": settings.granola_mode,
+        "mode": mode,
         "notes_scanned": len(notes),
         "notes_matched": len(results),
         "results": results[: max(1, min(limit, 8))],
     }
 
 
-def contract_check() -> dict:
-    """Spike check: can we reach the source and parse the fields we depend on?"""
+def contract_check(api_key: str | None = None, base_url: str = "") -> dict:
+    """Can we reach the source and parse the fields we depend on?"""
+    key = settings.granola_api_key if api_key is None else api_key
+    mode = "live" if key else "fixture"
     try:
-        notes = _load_fixture() if settings.granola_mode == "fixture" else _live_fetch(limit_notes=1)
+        notes = _live_fetch(limit_notes=1, api_key=key, base_url=base_url) if mode == "live" else _load_fixture()
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "detail": str(e)[:200], "mode": settings.granola_mode}
+        return {"ok": False, "detail": str(e)[:200], "mode": mode}
     needed = {"id", "title", "created_at", "summary_text"}
     missing = [f for f in needed if notes and f not in notes[0]]
     has_t = bool(notes and notes[0].get("transcript"))
-    return {"ok": bool(notes) and not missing, "mode": settings.granola_mode, "notes": len(notes),
+    return {"ok": bool(notes) and not missing, "mode": mode, "notes": len(notes),
             "missing_fields": missing, "transcript_present": has_t}

@@ -10,9 +10,15 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.8
-      # Render generates this once. Read it in the dashboard (Environment tab) and share it with reviewers.
-      - key: ACCESS_CODE
+      # Generated once by Render and kept across deploys. It encrypts connector secrets, so do not change it later.
+      - key: SECRET_KEY
         generateValue: true
+      # First admin. Set both in the Render dashboard. They are only used when that email does not exist yet.
+      # Leave them empty to create the first admin on the sign-in screen instead (the first visitor wins, so do it at once).
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
       - key: MAX_RUNS_PER_DAY
         value: "30"
       - key: LLM_MODEL
@@ -24,15 +30,17 @@ services:
         sync: false
       - key: LANGFUSE_SECRET_KEY
         sync: false
-      - key: LANGFUSE_HOST
+      - key: LANGFUSE_BASE_URL
         value: https://cloud.langfuse.com
-      - key: GRANOLA_API_KEY
-        sync: false
-      # Uncomment with the database below to run the SQL tool against Postgres instead of SQLite.
-      # - key: DATA_DATABASE_URL
+      # Keeps test traces out of production dashboards. RENDER_GIT_COMMIT becomes the Langfuse release automatically.
+      - key: LANGFUSE_TRACING_ENVIRONMENT
+        value: production
+      # The free web service has an ephemeral disk. Without the database below, users, connectors and the
+      # audit log reset on every redeploy. Uncomment both blocks to keep them (the free Postgres expires after about 30 days).
+      # - key: APP_DATABASE_URL
       #   fromDatabase:
-      #     name: neocortex-data
+      #     name: neocortex-app
       #     property: connectionString
 # databases:
-#   - name: neocortex-data
+#   - name: neocortex-app
 #     plan: free

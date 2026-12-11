@@ -1,7 +1,5 @@
-"""Run records: event log, evidence (queries), results. In-memory with JSON snapshots.
-
-Phase 0 only. The free Render disk is ephemeral, so history resets on redeploy. Phase 1 moves
-this to Postgres."""
+"""Run records: event log, evidence (queries), results. Live runs are held in memory and every finished
+run is saved to the app database, so history survives restarts and redeploys (with a Postgres app database)."""
 from __future__ import annotations
 
 import json
@@ -13,7 +11,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .config import settings
+from sqlalchemy import insert, select, update
+
+from . import appdb
 
 
 def now_iso() -> str:
@@ -25,6 +25,7 @@ class Run:
     id: str
     hypothesis: str
     role: str
+    user_id: str | None = None
     created_at: str = field(default_factory=now_iso)
     status: str = "queued"  # queued, running, done, failed
     llm_mode: str = "fake"
@@ -55,7 +56,7 @@ class Run:
 
     def to_dict(self, include_events: bool = True) -> dict:
         d = {
-            "id": self.id, "hypothesis": self.hypothesis, "role": self.role, "created_at": self.created_at,
+            "id": self.id, "hypothesis": self.hypothesis, "role": self.role, "user_id": self.user_id, "created_at": self.created_at,
             "status": self.status, "llm_mode": self.llm_mode, "model": self.model, "spec": self.spec,
             "findings": self.findings, "report": self.report, "verification": self.verification,
             "usage": self.usage, "trace_url": self.trace_url, "error": self.error, "elapsed_s": self.elapsed_s,
@@ -71,29 +72,58 @@ class RunStore:
         self._runs: dict[str, Run] = {}
         self._lock = threading.Lock()
 
-    def create(self, hypothesis: str, role: str) -> Run:
-        run = Run(id=uuid.uuid4().hex[:10], hypothesis=hypothesis, role=role)
+    def create(self, hypothesis: str, role: str, user_id: str | None = None) -> Run:
+        run = Run(id=uuid.uuid4().hex[:10], hypothesis=hypothesis, role=role, user_id=user_id)
         with self._lock:
             self._runs[run.id] = run
+        self.persist(run)
         return run
 
     def get(self, run_id: str) -> Run | None:
         return self._runs.get(run_id)
 
-    def list(self) -> list[Run]:
-        return sorted(self._runs.values(), key=lambda r: r.created_at, reverse=True)
+    def list(self, user_id: str | None = None) -> list[Run]:
+        """user_id=None returns every run (admin view)."""
+        runs = [r for r in self._runs.values() if user_id is None or r.user_id == user_id]
+        return sorted(runs, key=lambda r: r.created_at, reverse=True)
 
     def runs_today(self) -> int:
         today = datetime.now(timezone.utc).date().isoformat()
         return sum(1 for r in self._runs.values() if r.created_at.startswith(today) and r.llm_mode == "live")
 
     def persist(self, run: Run) -> None:
+        data = json.dumps(run.to_dict(), default=str)
         try:
-            Path(settings.runs_dir).mkdir(parents=True, exist_ok=True)
-            (Path(settings.runs_dir) / f"{run.id}.json").write_text(
-                json.dumps(run.to_dict(), default=str), encoding="utf-8")
-        except OSError:
+            with appdb.engine().begin() as c:
+                n = c.execute(update(appdb.runs_table).where(appdb.runs_table.c.id == run.id).values(
+                    status=run.status, hypothesis=run.hypothesis, data_json=data)).rowcount
+                if not n:
+                    c.execute(insert(appdb.runs_table).values(
+                        id=run.id, user_id=run.user_id, created_at=run.created_at, status=run.status,
+                        hypothesis=run.hypothesis, data_json=data))
+        except Exception:  # noqa: BLE001 - history is best effort
             pass
+
+    def load(self, limit: int = 300) -> int:
+        """Reload saved runs after a restart. Runs that were still going are marked failed."""
+        with appdb.engine().connect() as c:
+            rows = c.execute(select(appdb.runs_table).order_by(appdb.runs_table.c.created_at.desc()).limit(limit)).fetchall()
+        for r in rows:
+            d = json.loads(r.data_json)
+            run = Run(id=d["id"], hypothesis=d["hypothesis"], role=d["role"], user_id=d.get("user_id"),
+                      created_at=d["created_at"], status=d["status"], llm_mode=d.get("llm_mode", "fake"),
+                      model=d.get("model", ""), events=d.get("events", []), queries=d.get("queries", {}),
+                      spec=d.get("spec"), findings=d.get("findings", []), report=d.get("report"),
+                      verification=d.get("verification"), usage=d.get("usage", run_usage()), trace_url=d.get("trace_url"),
+                      error=d.get("error"), elapsed_s=d.get("elapsed_s"))
+            if run.status in ("queued", "running"):
+                run.status, run.error = "failed", "The server restarted while this run was in progress."
+            self._runs[run.id] = run
+        return len(rows)
+
+
+def run_usage() -> dict:
+    return {"requests": 0, "input_tokens": 0, "output_tokens": 0}
 
 
 store = RunStore()

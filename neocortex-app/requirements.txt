@@ -11,3 +11,4 @@ httpx>=0.27
 python-dotenv>=1.0
 langfuse>=3
 openinference-instrumentation-openai-agents>=1.0
+cryptography>=42

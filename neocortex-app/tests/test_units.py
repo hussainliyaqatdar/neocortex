@@ -3,7 +3,6 @@ import json
 import pytest
 
 from app import granola, sandbox, sqlguard
-from app.context import get_role
 from app.redact import contains_pii, redactor
 from app.schemas import verify_report
 
@@ -25,14 +24,19 @@ def test_guard_allows_and_limits():
     assert "LIMIT 51" in g.sql.upper() and g.tables == {"events"}
 
 
-def test_guard_role_columns_and_tables():
-    pm, lim = get_role("pm"), get_role("pm_limited")
-    denied = {t: set(c) for t, c in pm.denied_columns.items()}
+def test_guard_policy_columns_and_tables():
+    denied = {"customers": {"email", "name"}}
     for sql in ("SELECT email FROM customers", "SELECT * FROM customers"):
         with pytest.raises(sqlguard.SQLRejected):
-            sqlguard.validate(sql, "sqlite", set(pm.tables), denied)
+            sqlguard.validate(sql, "sqlite", TABLES, denied)
     with pytest.raises(sqlguard.SQLRejected):
-        sqlguard.validate("SELECT COUNT(*) FROM support_tickets", "sqlite", set(lim.tables))
+        sqlguard.validate("SELECT COUNT(*) FROM support_tickets", "sqlite", TABLES - {"support_tickets"})
+
+
+def test_guard_masks_every_reference():
+    g = sqlguard.validate("SELECT c.email FROM customers c WHERE c.email LIKE 'a%'", "sqlite", TABLES,
+                          masked_columns={"customers": {"email": "mask"}})
+    assert "'***'" in g.sql and "c.email" not in g.sql
 
 
 def test_redaction():
