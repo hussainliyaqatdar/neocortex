@@ -1,5 +1,9 @@
 """Roles, per-user policy, and the effective policy the gateway enforces (FR-R2 to FR-R5, FR-R9, FR-R11).
 
+Table and column access is not managed per user here. It is decided by the database privileges behind the
+credentials set under Connectors (and, in mirror or impersonate mode, by the person's mapped database role).
+Per user, NeoCortex limits only actions and sources. Roles still hide customer names and emails by default.
+
 Effective policy = role defaults, overridden per key by the user's own policy, then narrowed by
   1. what the connector exposes to agents (default deny, FR-C3), and
   2. what the source itself allows the user's mapped database role to read (mirror or impersonate mode).
@@ -17,7 +21,7 @@ PERMISSIONS = {
     "export": "Export reports",
     "edit_dictionary": "Edit data dictionary",
     "approve_metrics": "Approve metrics",
-    "view_audit": "View audit log",
+    "view_audit": "Export and verify the full audit log (API)",
     "manage_users": "Manage users and policy",
     "manage_connectors": "Manage connectors",
 }
@@ -28,28 +32,27 @@ ROLES: dict[str, dict] = {
         "label": "Admin", "description": "Manages users, connectors, policy and the audit log. Sees every field.",
         "permissions": _ALL, "can_admin": True,
         "policy": {"actions": {"run": True, "view": True, "export": True}, "sources": {"sql": True, "calls": True},
-                   "datasets": {}, "fields": {}},
+                   "fields": {}},
     },
     "steward": {
         "label": "Steward", "description": "Owns the dictionary and metrics. Runs analyses. No user or connector admin.",
         "permissions": {"run_analysis", "view_reports", "export", "edit_dictionary", "approve_metrics"}, "can_admin": False,
         "policy": {"actions": {"run": True, "view": True, "export": True}, "sources": {"sql": True, "calls": True},
-                   "datasets": {}, "fields": {"customers.email": "deny", "customers.name": "deny"}},
+                   "fields": {"customers.email": "deny", "customers.name": "deny"}},
     },
     "pm": {
         "label": "PM", "description": "Runs analyses and exports reports. Personal data columns are hidden.",
         "permissions": {"run_analysis", "view_reports", "export"}, "can_admin": False,
         "policy": {"actions": {"run": True, "view": True, "export": True}, "sources": {"sql": True, "calls": True},
-                   "datasets": {}, "fields": {"customers.email": "deny", "customers.name": "deny"}},
+                   "fields": {"customers.email": "deny", "customers.name": "deny"}},
     },
     "reviewer": {
         "label": "Reviewer", "description": "Reads reports and evidence. Cannot start analyses or export.",
         "permissions": {"view_reports"}, "can_admin": False,
         "policy": {"actions": {"run": False, "view": True, "export": False}, "sources": {"sql": True, "calls": True},
-                   "datasets": {}, "fields": {"customers.email": "deny", "customers.name": "deny"}},
+                   "fields": {"customers.email": "deny", "customers.name": "deny"}},
     },
 }
-FIELD_MODES = ("show", "hash", "mask", "deny")
 
 
 @dataclass
@@ -85,28 +88,13 @@ def validate_policy(p: dict) -> dict:
                 raise ValueError(f"{k} must be an object")
             allowed = {"actions": ("run", "view", "export"), "sources": ("sql", "calls")}[k]
             out[k] = {a: bool(v) for a, v in p[k].items() if a in allowed}
-    if "datasets" in p:
-        if not isinstance(p["datasets"], dict):
-            raise ValueError("datasets must be an object")
-        out["datasets"] = {str(t): bool(v) for t, v in p["datasets"].items()}
-    if "fields" in p:
-        if not isinstance(p["fields"], dict):
-            raise ValueError("fields must be an object")
-        f = {}
-        for key, mode in p["fields"].items():
-            if "." not in key:
-                raise ValueError(f"Field '{key}' must look like table.column")
-            if mode not in FIELD_MODES:
-                raise ValueError(f"Field mode must be one of {', '.join(FIELD_MODES)}")
-            f[key] = mode
-        out["fields"] = f
     return out
 
 
 def merged(role: str, override: dict) -> dict:
     base = copy.deepcopy(ROLES.get(role, ROLES["pm"])["policy"])
-    for k, v in (override or {}).items():
-        base.setdefault(k, {}).update(v)
+    for k in ("actions", "sources"):     # anything else in an old stored policy is ignored
+        base.setdefault(k, {}).update((override or {}).get(k, {}))
     return base
 
 
@@ -136,7 +124,7 @@ def effective(user: dict) -> EffectivePolicy:
             exposure = appdb.jloads(sql_rec["exposure_json"])
             schema = connectors.schema_of(sql_rec)
             for t, cols in exposure.items():
-                if t in schema and pol["datasets"].get(t, True):
+                if t in schema:
                     tables.add(t)
                     exposed = set(cols)
                     hidden = {c["name"] for c in schema[t]} - exposed

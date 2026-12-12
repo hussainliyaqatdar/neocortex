@@ -145,6 +145,32 @@ app_settings = Table(
     Column("value", Text, nullable=False, default=""),
 )
 
+# ---- Uploaded documents and the drafts made from them. The file itself and its text are not stored.
+context_docs = Table(
+    "context_docs", meta,
+    Column("id", String(32), primary_key=True),
+    Column("kind", String(12), nullable=False),                        # dictionary or metrics
+    Column("connector_id", String(32), nullable=True),                 # dictionary uploads only
+    Column("filename", String(200), nullable=False),
+    Column("size", Integer, nullable=False),
+    Column("note", Text, nullable=False, default=""),
+    Column("uploaded_at", DateTime(timezone=True), default=_now),
+    Column("uploaded_by", String(255), nullable=True),
+)
+
+# A draft waiting for a person to approve or reject it. Agents never read this table.
+suggestions = Table(
+    "suggestions", meta,
+    Column("id", String(32), primary_key=True),
+    Column("kind", String(8), nullable=False),                         # table or metric
+    Column("doc_id", String(32), nullable=False),
+    Column("connector_id", String(32), nullable=True),
+    Column("key", String(400), nullable=False),                        # schema.table, or the metric name lowercased
+    Column("payload_json", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), default=_now),
+)
+
+
 @lru_cache(maxsize=1)
 def engine() -> Engine:
     url = settings.app_database_url

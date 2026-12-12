@@ -29,7 +29,7 @@ def test_limited_user_loses_sources_and_confidence(sam):
     d = sam.run(SHIP)
     assert d["status"] == "done"
     gaps = " ".join(d["report"]["access_gaps"])
-    assert "Support tickets" in gaps and "call notes" in gaps
+    assert "call notes" in gaps and "Support tickets" not in gaps    # tables are governed by the database, not per user here
     assert d["report"]["confidence"] != "High"
     assert all(q["kind"] != "calls" or q.get("error") for q in d["queries"].values())
 

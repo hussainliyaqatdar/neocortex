@@ -10,13 +10,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlparse
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import insert, select, update
 
-from . import appdb, audit, connectors, db, exports, fake_llm, granola, knowledge, policy, security, spike, tracing
+from . import (appdb, audit, connectors, db, documents, drafting, exports, fake_llm, granola, intake, knowledge, policy,
+               security, spike, tracing)
 from .config import settings
 from .pipeline import execute_run
 from .redact import redactor
@@ -64,7 +65,7 @@ def _bootstrap_users() -> None:
         demo = [("alex@demo.neocortex", "Alex (admin)", "admin", {}),
                 ("maya@demo.neocortex", "Maya (PM)", "pm", {}),
                 ("sam@demo.neocortex", "Sam (limited PM)", "pm",
-                 {"sources": {"calls": False}, "datasets": {"support_tickets": False}})]
+                 {"sources": {"calls": False}})]
         for email, name, role, pol in demo:
             if not appdb.get_one(appdb.users, email=email):
                 _create_user(email, name, role, pw, pol)
@@ -291,8 +292,17 @@ async def create_run(body: NewRun, user: dict = Depends(need("run_analysis"))):
         raise HTTPException(403, "Running analyses is switched off for your account.")
     if settings.llm_mode == "live" and store.runs_today() >= settings.max_runs_per_day:
         raise HTTPException(429, f"Daily limit of {settings.max_runs_per_day} live runs reached. Try again tomorrow.")
+    # input guardrail: nothing is queried and no run is created unless this reads as a product hypothesis
+    used = [connectors.get(cid) for cid in (ep.sql_connector_id, ep.calls_connector_id) if cid]
+    verdict = await intake.check(h, user["id"], share_content=all(connectors.cloud_ok(r) for r in used))
+    if not verdict.accepted:
+        audit.record("input.rejected", user=user, resource="", decision="deny", question=redactor.text(h),
+                     category=verdict.category, method=verdict.method)
+        raise HTTPException(422, {"code": "not_hypothesis", "message": "This does not sound like a product hypothesis.",
+                                  "reason": verdict.reason, "suggestion": verdict.suggestion, "category": verdict.category})
     run = store.create(h, ep.key, user["id"])
     run.llm_mode = settings.llm_mode
+    audit.record("input.check", user=user, agent=True, resource=run.id, decision="allow", method=verdict.method)
     audit.record("run.start", user=user, resource=run.id, decision="allow", question=redactor.text(h), role=ep.key)
     task = asyncio.create_task(execute_run(run, user))
     _tasks.add(task)
@@ -319,6 +329,13 @@ def _run_or_404(run_id: str, user: dict):
 @app.get("/api/runs/{run_id}")
 async def get_run(run_id: str, after: int = 0, user: dict = Depends(me)):
     return _public(_run_or_404(run_id, user), after=after)
+
+
+@app.get("/api/runs/{run_id}/audit")
+async def run_audit(run_id: str, user: dict = Depends(me)):
+    """The audit trail of one analysis. Whoever may open the analysis may read its trail."""
+    run = _run_or_404(run_id, user)
+    return {"items": await asyncio.to_thread(audit.for_run, run.id)}
 
 
 @app.get("/api/runs/{run_id}/score")
@@ -363,7 +380,7 @@ class UserPatch(BaseModel):
 
 def _user_public(u: dict) -> dict:
     d = public_user(u)
-    d.update(policy=appdb.jloads(u["policy_json"]), identities=appdb.jloads(u["identities_json"]),
+    d.update(policy=policy.validate_policy(appdb.jloads(u["policy_json"])), identities=appdb.jloads(u["identities_json"]),
              last_login_at=u["last_login_at"].isoformat() if u.get("last_login_at") else None,
              created_at=u["created_at"].isoformat() if u.get("created_at") else None)
     return d
@@ -376,7 +393,7 @@ def _admins_left(excluding: str) -> int:
 @app.get("/api/admin/users")
 async def users_list(user: dict = Depends(need("manage_users"))):
     return {"users": [_user_public(u) for u in await asyncio.to_thread(appdb.get_all, appdb.users, appdb.users.c.created_at)],
-            "roles": policy.matrix(), "permissions": policy.PERMISSIONS, "field_modes": list(policy.FIELD_MODES)}
+            "roles": policy.matrix(), "permissions": policy.PERMISSIONS}
 
 
 @app.post("/api/admin/users")
@@ -538,6 +555,7 @@ async def connectors_delete(cid: str, user: dict = Depends(need("manage_connecto
         raise HTTPException(404, "Connector not found.")
     connectors.delete(cid)
     knowledge.delete_connector_entries(cid)
+    drafting.delete_connector(cid)
     audit.record("connector.delete", user=user, resource=rec["name"], decision="allow", kind=rec["kind"])
     return {"ok": True}
 
@@ -652,6 +670,7 @@ async def dictionary_view(cid: str, refresh: bool = False, user: dict = Depends(
         scope = {(i["schema"], i["table"]): i["columns"] for i in connectors.scope_of(rec)}
         chosen_by_name = {t: s for (s, t) in scope}
         entries = knowledge.table_entries(cid)
+        drafts = {(d["schema"], d["table"]): d for d in drafting.pending("table", cid)}
         schemas, tables = [], []
         for sch in sorted(cat, key=lambda x: (x != home, x)):
             n_in = 0
@@ -663,7 +682,7 @@ async def dictionary_view(cid: str, refresh: bool = False, user: dict = Depends(
                 tables.append({
                     "schema": sch, "name": tbl, "in_scope": exposed is not None, "name_taken_by": shadow,
                     "description": e.get("description", ""), "status": e.get("status", "Draft") if e else "Undocumented",
-                    "documented": bool(e), "updated_at": e.get("updated_at"), "updated_by": e.get("updated_by"),
+                    "documented": bool(e), "suggestion": drafts.get((sch, tbl)), "updated_at": e.get("updated_at"), "updated_by": e.get("updated_by"),
                     "columns": [{"name": c["name"], "type": c["type"], "in_scope": exposed is not None and c["name"] in exposed,
                                  "description": (e.get("columns", {}).get(c["name"]) or {}).get("description", ""),
                                  "pii": bool((e.get("columns", {}).get(c["name"]) or {}).get("pii"))} for c in cols]})
@@ -671,7 +690,7 @@ async def dictionary_view(cid: str, refresh: bool = False, user: dict = Depends(
         return {"warehouse": {"id": rec["id"], "name": rec["name"], "kind": rec["kind"], "enabled": bool(rec["enabled"]),
                               "primary": connectors.is_primary(rec), "home_schema": home,
                               "access_mode": rec["access_mode"], "synthetic": connectors.is_synthetic(rec)},
-                "schemas": schemas, "tables": tables,
+                "schemas": schemas, "tables": tables, "documents": drafting.documents("dictionary", cid),
                 "can_scope": "manage_connectors" in policy.ROLES[user["role"]]["permissions"]}
     try:
         return await asyncio.to_thread(build)
@@ -768,12 +787,14 @@ class MetricBody(BaseModel):
     owner: str | None = None
     grain: str | None = None
     caveat: str | None = None
+    area: str | None = None          # only used when approving a draft, where the area may be new
 
 
 @app.get("/api/admin/metrics")
 async def metrics_list(user: dict = Depends(need("edit_dictionary"))):
-    return {"areas": await asyncio.to_thread(knowledge.list_areas), "can_approve": _can_approve(user),
-            "statuses": list(knowledge.STATUSES)}
+    return await asyncio.to_thread(lambda: {
+        "areas": knowledge.list_areas(), "can_approve": _can_approve(user), "statuses": list(knowledge.STATUSES),
+        "suggestions": drafting.pending("metric"), "documents": drafting.documents("metrics")})
 
 
 @app.post("/api/admin/metrics/areas")
@@ -811,7 +832,7 @@ async def metrics_area_delete(aid: str, user: dict = Depends(need("edit_dictiona
 async def metrics_create(body: MetricBody, user: dict = Depends(need("edit_dictionary"))):
     try:
         m = await asyncio.to_thread(
-            knowledge.create_metric, body.area_id or "", body.model_dump(exclude={"area_id"}, exclude_none=True),
+            knowledge.create_metric, body.area_id or "", body.model_dump(exclude={"area_id", "area"}, exclude_none=True),
             user_email=user["email"], can_approve=_can_approve(user))
     except knowledge.KnowledgeError as e:
         raise _kerr(e) from e
@@ -822,7 +843,7 @@ async def metrics_create(body: MetricBody, user: dict = Depends(need("edit_dicti
 @app.patch("/api/admin/metrics/{mid}")
 async def metrics_update(mid: str, body: MetricBody, user: dict = Depends(need("edit_dictionary"))):
     try:
-        m = await asyncio.to_thread(knowledge.update_metric, mid, body.model_dump(exclude_none=True),
+        m = await asyncio.to_thread(knowledge.update_metric, mid, body.model_dump(exclude={"area"}, exclude_none=True),
                                     user_email=user["email"], can_approve=_can_approve(user))
     except knowledge.KnowledgeError as e:
         raise _kerr(e) from e
@@ -837,6 +858,91 @@ async def metrics_delete(mid: str, user: dict = Depends(need("edit_dictionary"))
     except knowledge.KnowledgeError as e:
         raise _kerr(e) from e
     audit.record("metric.delete", user=user, resource=m["name"], decision="allow")
+    return {"ok": True}
+
+
+# ---- uploaded documents and the drafts made from them ------------------------------------------------------
+
+async def _read_upload(request: Request, file: UploadFile) -> tuple[documents.Document, int]:
+    data = await file.read(documents.MAX_BYTES + 1)
+    name = re.sub(r"[\x00-\x1f]", "", (file.filename or "upload").replace("\\", "/").rsplit("/", 1)[-1])[:200]
+    try:
+        return await asyncio.to_thread(documents.read, name, data), len(data)
+    except documents.DocumentError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@app.post("/api/admin/dictionary/{cid}/documents")
+async def dictionary_upload(cid: str, request: Request, file: UploadFile, user: dict = Depends(need("edit_dictionary"))):
+    """Read an existing data dictionary and draft entries for a steward to approve."""
+    rec = _sql_connector(cid)
+    doc, size = await _read_upload(request, file)
+    try:
+        out = await drafting.draft_dictionary(rec, doc, size, user)
+    except drafting.DraftError as e:
+        raise HTTPException(400, str(e)) from e
+    except Exception as e:  # noqa: BLE001 - the warehouse could not be read
+        raise HTTPException(400, f"Could not draft from this file: {str(e).splitlines()[0][:200] if str(e) else type(e).__name__}") from e
+    audit.record("dictionary.upload", user=user, resource=f"{rec['name']}:{doc.name}", decision="allow", bytes=size,
+                 drafted=out["drafted"])
+    return out
+
+
+@app.post("/api/admin/metrics/documents")
+async def metrics_upload(request: Request, file: UploadFile, user: dict = Depends(need("edit_dictionary"))):
+    """Read documents that explain how metrics are calculated and draft definitions for approval."""
+    doc, size = await _read_upload(request, file)
+    try:
+        out = await drafting.draft_metrics(doc, size, user)
+    except drafting.DraftError as e:
+        raise HTTPException(400, str(e)) from e
+    audit.record("metric.upload", user=user, resource=doc.name, decision="allow", bytes=size, drafted=out["drafted"])
+    return out
+
+
+@app.delete("/api/admin/documents/{doc_id}")
+async def documents_delete(doc_id: str, user: dict = Depends(need("edit_dictionary"))):
+    try:
+        d = await asyncio.to_thread(drafting.delete_document, doc_id)
+    except drafting.DraftError as e:
+        raise HTTPException(404, str(e)) from e
+    audit.record("document.delete", user=user, resource=d["filename"], decision="allow", kind=d["kind"])
+    return {"ok": True}
+
+
+@app.post("/api/admin/suggestions/{sid}/accept-table")
+async def suggestion_accept_table(sid: str, body: TableNote, user: dict = Depends(need("edit_dictionary"))):
+    """Approve a dictionary draft, with whatever the reviewer changed."""
+    try:
+        s = drafting.get_suggestion(sid, "table")
+    except drafting.DraftError as e:
+        raise HTTPException(404, str(e)) from e
+    body.status = "Approved"
+    entry = await dictionary_save_table(s["connector_id"], s["payload"]["schema"], s["payload"]["table"], body, user)
+    drafting.remove_suggestion(sid)
+    return entry
+
+
+@app.post("/api/admin/suggestions/{sid}/accept-metric")
+async def suggestion_accept_metric(sid: str, body: MetricBody, user: dict = Depends(need("edit_dictionary"))):
+    try:
+        m = await asyncio.to_thread(
+            drafting.accept_metric, sid,
+            {**body.model_dump(exclude={"area_id", "status"}, exclude_none=True)},
+            user_email=user["email"], can_approve=_can_approve(user))
+    except (drafting.DraftError, knowledge.KnowledgeError) as e:
+        raise HTTPException(400, str(e)) from e
+    audit.record("metric.approve_draft", user=user, resource=m["name"], decision="allow", status=m["status"])
+    return m
+
+
+@app.delete("/api/admin/suggestions/{sid}")
+async def suggestion_reject(sid: str, user: dict = Depends(need("edit_dictionary"))):
+    r = appdb.get_one(appdb.suggestions, id=sid)
+    if not r:
+        raise HTTPException(404, "That draft no longer exists.")
+    drafting.remove_suggestion(sid)
+    audit.record("draft.reject", user=user, resource=r["key"], decision="allow", kind=r["kind"])
     return {"ok": True}
 
 

@@ -10,9 +10,9 @@ Spec: `../docs/NeoCortex_MVP_PRD.md`.
 |---|---|
 | Agents SDK pipeline (planner, analyst, writer) | Real |
 | Sign-in, users, roles, per-user policy | Real. Local email and password. Company SSO (OIDC) is not built yet |
-| Policy gateway on every agent tool call | Real. Role plus per-user overrides plus connector exposure plus the source's own grants. The stricter always wins |
-| Field masking (hash, mask, deny) | Real. Applied inside the SQL, including filters, so masked values cannot be probed |
-| Audit log | Real. Append-only and hash-chained. Admin can verify the chain and export CSV |
+| Policy gateway on every agent tool call | Real. Role plus per-user limits (actions, sources) plus connector exposure plus the source's own grants. The stricter always wins |
+| Column protection | Roles hide customer names and emails from non-admins, inside the SQL. Anything finer is set by the database admin on the connector's credentials |
+| Audit trail | Real. Append-only and hash-chained. Shown on each analysis. The full log can be verified and exported through the admin API |
 | Connectors | Demo warehouse, PostgreSQL and Granola are real. Mixpanel, Zendesk and Hotjar are shown as planned |
 | Connector secrets | Encrypted at rest (Fernet) and never returned by the API |
 | PostgreSQL access modes | Manual, mirror (applies the database's own grants) and impersonate (runs as the user's database role, so row-level security applies). Tested against a real embedded Postgres |
@@ -33,7 +33,7 @@ Set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in `.env` and restart. Each 
 - Personal data is redacted twice, in the SDK and again at export. If a run used a source that is not approved for the cloud, only the structure of the trace is exported, never its content.
 - `LANGFUSE_TRACING_ENVIRONMENT` defaults to `development` locally and `production` on Render. `APP_RELEASE` defaults to the git commit on Render.
 
-Admin > Spike checks has a trace masking check, and `tests/test_tracing.py` captures real spans from a full run in memory.
+Settings > Spike checks has a trace masking check, and `tests/test_tracing.py` captures real spans from a full run in memory.
 
 
 ## Run locally
@@ -49,19 +49,31 @@ For a quick tour with sample users, put `DEMO_USERS=1` and a `DEMO_PASSWORD` in 
 If you leave `DEMO_PASSWORD` empty, a random one is printed once in the server log.
 Run tests with `.venv\Scripts\python.exe -m pytest -q`. The Postgres tests start their own embedded server and skip if it cannot start.
 
-## Admin
+## Input check and audit trail
 
-Same shell as the Ask page, at `/admin`:
+Before an analysis starts, the input must read as a product hypothesis. Questions with no proposed cause, data requests, feature requests, small talk, off-topic claims and attempts to instruct the agent are refused, with the reason and, when the model can infer one, a suggested rewrite. Nothing is queried for a refused input. Rules block obvious junk, then a small model call decides. Without a model key, keyword rules decide alone and are much less reliable. If the model cannot be reached, the input is let through.
+
+Score the check against the labelled cases in `evals/hypothesis_cases.yaml`:
+
+```powershell
+.venv\Scripts\python.exe -m evals.run_hypothesis_eval
+```
+
+Each analysis has an **Audit** tab with every step taken for it: who asked, which tools ran, what was allowed or denied. Admins and reviewers switch the history to **Everyone** to open other people's analyses. Sign-ins and admin changes are still logged, with no screen: use `/api/admin/audit`, `/api/admin/audit/export.csv` and `/api/admin/audit/verify`.
+
+## Settings
+
+Open **Settings** under your name at the bottom left of the Ask page (`/admin`):
 
 - **Connectors**: add, test, enable or disable, rotate or revoke secrets, choose exposed tables and columns (default deny), approve a source for the cloud model.
-- **Users and access**: create users, set a role, add per-user limits (actions, sources, tables, field masking), map a person to their database role, and preview exactly what their agent can reach.
+- **Users and access**: create users, set a role, add per-user limits (actions, sources), map a person to their database role, and preview exactly what their agent can reach. Table and column access is not set here: the database admin controls it through the privileges of the credentials set under Connectors. Per-person database grants apply only in impersonate or mirror mode, with the person mapped to a database role.
 - **Roles**: the permission matrix.
-- **Audit log**: filter, expand details, verify the hash chain, export CSV.
-- **Data dictionary**: switch between connected warehouses and their schemas. Each table has its own tab with a description, a Draft or Approved status, and per-column notes, PII flags and scope. **Data scope** picks the schema and table combinations agents may read (default deny). Agents write plain table names, so one name can come from one schema only. NeoCortex adds the schema to the SQL itself, so a same-named table in another schema can never be read by mistake. Agents analyse one warehouse at a time: use **Use for analysis** to pick it.
-- **Metric definitions**: add business areas (Product, Marketing, Operations, Growth, Customer Support, and so on), each shown as a tab, and add metrics under them. Metric names are unique. Agents use approved metrics only. Someone without the approve permission can save drafts, and editing an approved metric's wording sends it back to Draft.
+- **Data dictionary**: every table of a connected warehouse in one list, with a warehouse and schema switch. Click a table to open its drawer: description, Draft or Approved status, and per-column notes, PII flags and scope. **Data scope** picks the schema and table combinations agents may read (default deny). Agents write plain table names, so one name can come from one schema only. NeoCortex adds the schema to the SQL itself. Agents analyse one warehouse at a time: use **Use for analysis** to pick it.
+- **Metric definitions**: business areas as tabs, with metrics under each. Metric names are unique. Agents use approved metrics only. Editing an approved metric's wording without the approve permission sends it back to Draft.
+- **Uploading existing documents** (admin or steward, on both pages): PDF, XLSX, XLS, PPTX, PPT, DOCX, CSV, TSV, TXT, MD, YAML and JSON, up to 10 MB. Spreadsheets, CSV, YAML and JSON with recognisable headers are read on the server with no model. Other files need a model key: the text is redacted, then sent to the model. Everything becomes a draft that a person approves or rejects, and agents never see drafts. Files are not stored. If a warehouse is not approved for the cloud model, its table names are never sent to it. Scanned (image-only) pages are not read.
 - **Spike checks** and **Traces and evals** carried over from Phase 0.
 
-## Phase 0 spike checks (Admin > Spike checks)
+## Phase 0 spike checks (Settings > Spike checks)
 
 Deterministic checks (always run): SQL guard, read-only database, sandbox, redaction, trace masking, verifier, Granola contract.
 Model checks (need `GEMINI_API_KEY`): tool round trip, structured output, and tools plus JSON schema in one request.
@@ -73,7 +85,7 @@ The last one tests the known Gemini risk. The pipeline already splits tool use f
 2. In Render choose New > Blueprint, pick the repo. `render.yaml` creates one free web service and generates `SECRET_KEY`.
 3. In the service Environment tab set `ADMIN_EMAIL` and `ADMIN_PASSWORD` (your first admin), and optionally `GEMINI_API_KEY`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`.
    If you skip the admin variables, the first person to open the site creates the admin, so do that straight away.
-4. Open the service URL, sign in, then run Admin > Spike checks. Add the Granola key under Admin > Connectors, not in the environment.
+4. Open the service URL, sign in, then run Settings > Spike checks. Add the Granola key under Settings > Connectors, not in the environment.
 
 Notes:
 - The free web tier sleeps when idle and has an ephemeral disk. Without a Postgres database for app state, users, connectors and the audit log reset on redeploy.

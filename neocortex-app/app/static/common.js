@@ -13,7 +13,11 @@ async function api(path, opts = {}) {
   });
   if (r.status === 401 && !path.startsWith('/api/auth/')) { location.reload(); throw new Error('Please sign in again.'); }
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `Request failed (${r.status})`);
+  if (!r.ok) {
+    const err = new Error(typeof data.detail === 'string' ? data.detail : data.detail?.message || `Request failed (${r.status})`);
+    err.detail = data.detail;
+    throw err;
+  }
   return data;
 }
 

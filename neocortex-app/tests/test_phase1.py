@@ -103,7 +103,7 @@ def test_pm_denied_queries_are_blocked_and_logged(server, sql):
     assert denies_for(c.run.id) == before + 1
 
 
-@pytest.mark.parametrize("sql", PM_DENIED + ["SELECT COUNT(*) FROM support_tickets", "SELECT tag FROM support_tickets"])
+@pytest.mark.parametrize("sql", PM_DENIED)
 def test_limited_user_denied_queries_are_blocked_and_logged(server, sql):
     c = ctx_for(SAM)
     before = denies_for(c.run.id)
@@ -128,28 +128,20 @@ def test_allowed_queries_still_work_and_are_logged(server):
 
 # ------------------------------------------------------------------ field masking (FR-R4)
 
-def _set_policy(admin, email, pol):
-    uid = next(u["id"] for u in admin.get("/api/admin/users").json()["users"] if u["email"] == email)
-    r = admin.patch(f"/api/admin/users/{uid}", json={"policy": pol})
-    assert r.status_code == 200, r.text
-
-
-def test_hash_and_mask_never_return_the_real_value(admin, server):
-    try:
-        _set_policy(admin, PM, {"fields": {"customers.email": "hash", "customers.name": "mask"}})
-        c = ctx_for(PM)
-        out = json.loads(do_run_sql(c, "SELECT email, name FROM customers LIMIT 5", "mask test"))
-        assert out["row_count"] == 5
-        for email, name in out["rows"]:
-            assert "@" not in str(email) and len(str(email)) == 16
-            assert name == "***"
-        # masking applies inside filters too, so it cannot be used to probe real values
-        probe = json.loads(do_run_sql(c, "SELECT COUNT(*) AS n FROM customers WHERE email LIKE '%@%'", "probe"))
-        assert probe["rows"][0][0] == 0
-        star = json.loads(do_run_sql(c, "SELECT * FROM customers", "star"))
-        assert "error" in star
-    finally:
-        _set_policy(admin, PM, {})
+def test_hash_and_mask_never_return_the_real_value(server, monkeypatch):
+    # only role defaults set field modes now; the SQL layer must still enforce them
+    monkeypatch.setitem(policy.ROLES["pm"]["policy"], "fields", {"customers.email": "hash", "customers.name": "mask"})
+    c = ctx_for(PM)
+    out = json.loads(do_run_sql(c, "SELECT email, name FROM customers LIMIT 5", "mask test"))
+    assert out["row_count"] == 5
+    for email, name in out["rows"]:
+        assert "@" not in str(email) and len(str(email)) == 16
+        assert name == "***"
+    # masking applies inside filters too, so it cannot be used to probe real values
+    probe = json.loads(do_run_sql(c, "SELECT COUNT(*) AS n FROM customers WHERE email LIKE '%@%'", "probe"))
+    assert probe["rows"][0][0] == 0
+    star = json.loads(do_run_sql(c, "SELECT * FROM customers", "star"))
+    assert "error" in star
 
 
 # ------------------------------------------------------------------ exposure, default deny (FR-C3)
@@ -231,15 +223,26 @@ def test_user_admin_rules(admin, server):
 
 def test_policy_validation_rejects_bad_input(admin):
     uid = next(u["id"] for u in admin.get("/api/admin/users").json()["users"] if u["email"] == PM)
-    assert admin.patch(f"/api/admin/users/{uid}", json={"policy": {"fields": {"customers.email": "reveal"}}}).status_code == 400
-    assert admin.patch(f"/api/admin/users/{uid}", json={"policy": {"fields": {"nodot": "deny"}}}).status_code == 400
+    assert admin.patch(f"/api/admin/users/{uid}", json={"policy": {"actions": "everything"}}).status_code == 400
+
+
+def test_there_is_no_per_user_field_control(admin):
+    """Column access comes from the database privileges. A per-user field setting is neither stored nor enforced."""
+    users = {u["email"]: u["id"] for u in admin.get("/api/admin/users").json()["users"]}
+    r = admin.patch(f"/api/admin/users/{users[PM]}", json={"policy": {"fields": {"customers.email": "show"}}})
+    assert r.status_code == 200 and "fields" not in r.json()["policy"]
+    tree = admin.get(f"/api/admin/users/{users[PM]}/preview").json()
+    cust = next(t for t in tree["tables"] if t["table"] == "customers")
+    assert {c["name"]: c["access"] for c in cust["columns"]}["email"] == "deny"      # the role default still hides it
+    stored = {"role": "pm", "id": "x", "email": "x@y.z", "name": "X", "policy_json": '{"fields": {"customers.email": "show"}}'}
+    assert "email" in policy.effective(stored).denied_columns["customers"]           # an old stored override is ignored
 
 
 def test_view_as_user_shows_effective_access(admin):
     users = {u["email"]: u["id"] for u in admin.get("/api/admin/users").json()["users"]}
     tree = admin.get(f"/api/admin/users/{users[SAM]}/preview").json()
     names = {t["table"] for t in tree["tables"]}
-    assert "support_tickets" not in names and "orders" in names and tree["sources"]["calls"] is False
+    assert {"orders", "support_tickets"} <= names and tree["sources"]["calls"] is False
     cust = next(t for t in tree["tables"] if t["table"] == "customers")
     assert {c["name"]: c["access"] for c in cust["columns"]}["email"] == "deny"
 
@@ -259,3 +262,13 @@ def test_audit_chain_is_valid_then_detects_tampering(admin):
         c.execute(text("UPDATE audit_log SET user_email = 'someone.else@example.com' WHERE seq = :s"), {"s": seq})
     res = admin.get("/api/admin/audit/verify").json()
     assert res["ok"] is False and res["broken_at"] == seq
+
+
+def test_there_is_no_per_user_table_control(admin):
+    """Table access comes from the database grants. A table limit is neither stored nor enforced here."""
+    users = {u["email"]: u["id"] for u in admin.get("/api/admin/users").json()["users"]}
+    r = admin.patch(f"/api/admin/users/{users[PM]}", json={"policy": {"datasets": {"orders": False}}})
+    assert r.status_code == 200 and "datasets" not in r.json()["policy"]
+    tree = admin.get(f"/api/admin/users/{users[PM]}/preview").json()
+    assert "orders" in {t["table"] for t in tree["tables"]}
+    assert all("datasets" not in role["policy"] for role in admin.get("/api/admin/users").json()["roles"])

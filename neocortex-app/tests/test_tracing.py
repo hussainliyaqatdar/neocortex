@@ -186,3 +186,47 @@ def test_real_run_produces_one_well_formed_trace(exporter, live_app):
     # The user id is the pseudonymous id, not an email, and nothing leaks PII.
     assert "@" not in str(_attrs(root).get("user.id"))
     assert "@demo.neocortex" not in _all_text(spans)
+
+
+def test_drafting_from_a_document_never_exports_its_content(exporter, server, monkeypatch):
+    """The uploaded text goes to the model (redacted) but not to the trace backend."""
+    import asyncio
+    import dataclasses
+    import json
+
+    from agents.items import ModelResponse
+    from agents.models.interface import Model
+    from agents.usage import Usage
+    from openai.types.responses import ResponseOutputMessage, ResponseOutputText
+
+    from app import documents, drafting, knowledge
+
+    seen = []
+
+    class Stub(Model):
+        async def get_response(self, system_instructions, input, *a, **k):
+            seen.append(json.dumps(input, default=str))
+            out = {"metrics": [{"area": "Product", "name": "Secret funnel rate", "definition": "Confidential formula words."}]}
+            return ModelResponse(output=[ResponseOutputMessage(
+                id="m1", type="message", role="assistant", status="completed",
+                content=[ResponseOutputText(type="output_text", text=json.dumps(out), annotations=[])])],
+                usage=Usage(), response_id=None)
+
+        def stream_response(self, *a, **k):  # pragma: no cover
+            raise NotImplementedError
+
+    monkeypatch.setattr(drafting, "settings", dataclasses.replace(drafting.settings, llm_mode_setting="live"))
+    monkeypatch.setattr(drafting, "make_model", lambda: Stub())
+    doc = documents.read("plan.txt", f"Zebra roadmap. {LEAK}".encode())
+    exporter.clear()
+    out = asyncio.run(drafting.draft_metrics(doc, 10, {"id": "user-uuid-1", "email": "a@b.c"}))
+    try:
+        assert out["drafted"] == 1 and drafting.pending("metric")[0]["name"] == "Secret funnel rate"
+        assert "Zebra roadmap" in seen[0] and "leak.person@example.com" not in seen[0]
+        assert "Secret funnel rate" not in [m["name"] for m in knowledge.approved_metrics()]
+        spans = _spans(exporter)
+        assert any(s.name == "draft-metrics" for s in spans)
+        text = _all_text(spans)
+        assert "Zebra roadmap" not in text and "Confidential formula words" not in text
+    finally:
+        drafting.delete_document(out["document"]["id"])

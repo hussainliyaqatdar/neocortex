@@ -1,13 +1,13 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NeoCortex: Admin</title><link rel="stylesheet" href="/static/ask.css"></head>
+<title>NeoCortex: Settings</title><link rel="stylesheet" href="/static/ask.css"></head>
 <body>
 <div class="app" id="app">
   <aside class="side">
     <div class="brand"><div class="mark">N</div><b>Neo<span>Cortex</span></b></div>
     <nav class="nav" id="adminnav">
       <a href="/"><span class="ico">&#8592;</span>Back to Ask</a>
-      <div class="sect">Admin</div>
+      <div class="sect">Settings</div>
     </nav>
     <div class="recents"></div>
     <div class="foot">
@@ -19,12 +19,13 @@
   <section class="main">
     <div class="topbar">
       <button class="iconbtn" id="sidebtn" aria-label="Toggle sidebar">&#9776;</button>
-      <div class="title" id="ttl">Admin</div>
+      <div class="title" id="ttl">Settings</div>
     </div>
     <div class="scroller"><div class="page" id="page"></div></div>
   </section>
 
-  <aside class="drawer" id="drawer"></aside>
+  <div class="scrim" id="scrim"></div>
+  <aside class="drawer" id="drawer" role="dialog" aria-modal="true"></aside>
 </div>
 <script src="/static/common.js"></script>
 <script src="/static/admin.js"></script>

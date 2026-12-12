@@ -30,12 +30,17 @@ const dotClass = (r) => r.status === 'running' || r.status === 'queued' ? 'runni
 
   $('#send').onclick = send;
   const ta = $('#hyp');
-  ta.addEventListener('input', grow);
+  ta.addEventListener('input', () => { grow(); $('#reject').hidden = true; });
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
   $('#new').onclick = newThread;
-  $('#searchbtn').onclick = () => { const b = $('#searchbox'); b.hidden = !b.hidden; if (!b.hidden) $('#q').focus(); renderHistory(); };
   $('#q').oninput = renderHistory;
   document.addEventListener('keydown', e => e.key === 'Escape' && closeDrawer());
+  if (['admin', 'reviewer'].includes(CFG.user.role)) {
+    $('#scope').hidden = false;
+    $$('#scope button').forEach(b => b.onclick = async () => {
+      SCOPE = b.dataset.s; $$('#scope button').forEach(x => x.className = x === b ? 'on inherit' : ''); await loadHistory();
+    });
+  }
   await loadHistory();
   if (location.hash.length > 1) openExisting(location.hash.slice(1));
 })();
@@ -43,14 +48,14 @@ const dotClass = (r) => r.status === 'running' || r.status === 'queued' ? 'runni
 function grow() { const t = $('#hyp'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 200) + 'px'; t.style.overflowY = t.scrollHeight > 200 ? 'auto' : 'hidden'; }
 
 /* ------------------------------------------------------------ history */
-let HIST = [];
-async function loadHistory() { HIST = await api('/api/runs'); renderHistory(); }
+let HIST = [], SCOPE = 'mine';
+async function loadHistory() { HIST = await api('/api/runs' + (SCOPE === 'all' ? '?scope=all' : '')); renderHistory(); }
 function renderHistory() {
   const q = ($('#q').value || '').toLowerCase();
   const list = HIST.filter(r => !q || r.hypothesis.toLowerCase().includes(q));
   const cur = TURNS.map(t => t.id);
   $('#recents').innerHTML = list.length ? `<h4>Recent analyses</h4>` + list.map(r =>
-    `<button class="ritem ${cur.includes(r.id) ? 'on' : ''}" data-id="${esc(r.id)}"><span class="dot ${dotClass(r)}"></span><span class="t">${esc(r.hypothesis)}</span></button>`).join('')
+    `<button class="ritem ${cur.includes(r.id) ? 'on' : ''}" data-id="${esc(r.id)}"><span class="dot ${dotClass(r)}"></span><span class="t">${esc(r.hypothesis)}${r.owner ? `<small>${esc(r.owner)}</small>` : ''}</span></button>`).join('')
     : `<h4>Recent analyses</h4><div class="mut" style="padding:4px 10px">${q ? 'No matches.' : 'Nothing yet. Run your first analysis.'}</div>`;
   document.querySelectorAll('.ritem').forEach(b => b.onclick = () => { $('#app').classList.remove('side-show'); openExisting(b.dataset.id); });
 }
@@ -60,7 +65,7 @@ function setHome(on) { $('#home').hidden = !on; }
 function newThread() {
   TURNS.forEach(t => clearInterval(t.timer)); TURNS.length = 0;
   $('#thread').innerHTML = ''; setHome(true); closeDrawer(); location.hash = ''; $('#ttl').textContent = 'New analysis';
-  renderHistory(); $('#hyp').focus();
+  renderHistory(); $('#reject').hidden = true; $('#hyp').focus();
 }
 function openExisting(id) {
   TURNS.forEach(t => clearInterval(t.timer)); TURNS.length = 0; $('#thread').innerHTML = ''; closeDrawer();
@@ -70,15 +75,31 @@ function openExisting(id) {
 
 async function send() {
   const h = $('#hyp').value.trim();
+  if ($('#send').disabled) return;
+  $('#reject').hidden = true;
   if (h.length < 10) { $('#hyp').focus(); return flash('Write a hypothesis of at least 10 characters.'); }
   $('#send').disabled = true;
+  const hint = $('.hint').textContent;
+  $('.hint').textContent = 'Checking your hypothesis…';
   try {
     const { id } = await api('/api/runs', { method: 'POST', body: { hypothesis: h } });
     $('#hyp').value = ''; grow();
     startTurn(id, h);
     loadHistory();
-  } catch (e) { flash(e.message); }
-  finally { $('#send').disabled = false; }
+  } catch (e) {
+    $('.hint').textContent = hint;
+    if (e.detail && e.detail.code === 'not_hypothesis') showReject(e.detail);
+    else flash(e.message);
+  } finally {
+    if ($('.hint').textContent === 'Checking your hypothesis…') $('.hint').textContent = hint;
+    $('#send').disabled = false;
+  }
+}
+function showReject(x) {
+  const box = $('#reject');
+  box.innerHTML = `<b>${esc(x.message)}</b><div>${esc(x.reason)}</div>${x.suggestion ? `<div class="sugg"><span>Try: ${esc(x.suggestion)}</span><button class="btn sm" id="usesugg">Use this</button></div>` : ''}`;
+  box.hidden = false;
+  if (x.suggestion) $('#usesugg').onclick = () => { $('#hyp').value = x.suggestion; box.hidden = true; grow(); $('#hyp').focus(); };
 }
 function flash(msg) { const o = $('.hint'); const old = o.textContent; o.textContent = msg; o.style.color = 'var(--bad)'; setTimeout(() => { o.textContent = old; o.style.color = ''; }, 3500); }
 
@@ -145,7 +166,8 @@ function finish(t, d) {
     <span class="at">${d.status === 'done' ? 'Analysed' : 'Stopped'}${secs} &middot; ${t.steps} steps${t.sizes.sql ? `, ${t.sizes.sql} queries` : ''}${t.sizes.calls ? `, ${t.sizes.calls} call search` : ''}${t.sizes.python ? `, ${t.sizes.python} computation` : ''}</span><span class="chev">&#9656;</span>`;
   const ans = t.el.querySelector('.ans');
   if (d.status === 'failed') {
-    ans.innerHTML = `<div class="errbox"><b>The analysis did not finish.</b><br>${esc(d.error || 'Unknown error')}</div><button class="btn" data-retry>Try again</button>`;
+    ans.innerHTML = `<div class="errbox"><b>The analysis did not finish.</b><br>${esc(d.error || 'Unknown error')}</div><button class="btn" data-retry>Try again</button> <button class="btn" data-trail>View audit trail</button>`;
+    ans.querySelector('[data-trail]').onclick = () => openDrawer(t.id, 'audit');
     ans.querySelector('[data-retry]').onclick = () => { $('#hyp').value = d.hypothesis; grow(); send(); };
     return;
   }
@@ -168,32 +190,31 @@ function finish(t, d) {
 }
 
 /* ------------------------------------------------------------ drawer */
-let autoCollapsed = false;
-function closeDrawer() { $('#app').classList.remove('drawer-open'); if (autoCollapsed) { $('#app').classList.remove('side-collapsed'); autoCollapsed = false; } drawer.run = null; document.querySelectorAll('.rcard').forEach(c => c.classList.remove('on')); }
+function closeDrawer() { $('#app').classList.remove('drawer-open'); drawer.run = null; document.querySelectorAll('.rcard').forEach(c => c.classList.remove('on')); }
 function openDrawer(id, tab, focusId) {
-  const d = RUNS[id]; if (!d || !d.report) return;
+  const d = RUNS[id]; if (!d || (!d.report && tab !== 'audit')) return;
   drawer = { run: id, tab };
   $('#app').classList.add('drawer-open');
-  if (window.innerWidth < 1400 && window.innerWidth > 1000 && !$('#app').classList.contains('side-collapsed')) { $('#app').classList.add('side-collapsed'); autoCollapsed = true; }
   document.querySelectorAll('.turn').forEach((el, i) => el.querySelector('.rcard')?.classList.toggle('on', TURNS[i] && TURNS[i].id === id));
   renderDrawer(focusId);
 }
 function renderDrawer(focusId) {
   const d = RUNS[drawer.run], r = d.report, nEv = Object.keys(d.queries || {}).length;
-  const tabs = [['report', 'Report'], ['evidence', `Evidence<span class="n">${nEv}</span>`], ['audit', 'Audit']];
-  $('#drawer').innerHTML = `<div class="d-hd"><div class="tile">&#9638;</div><div class="dt"><b>Hypothesis report</b><span>${esc(d.hypothesis.slice(0, 90))}</span></div>
-      ${CAN_EXPORT() ? '<button class="iconbtn" data-act="copy" title="Copy as Markdown">&#10064;</button><button class="iconbtn" data-act="dl" title="Download">&#8681;</button>' : ''}<button class="iconbtn" data-act="close" title="Close">&#10005;</button></div>
+  const tabs = r ? [['report', 'Report'], ['evidence', `Evidence<span class="n">${nEv}</span>`], ['audit', 'Audit']] : [['audit', 'Audit']];
+  $('#drawer').innerHTML = `<div class="d-hd"><div class="tile">&#9638;</div><div class="dt"><b>${r ? 'Hypothesis report' : 'Analysis that did not finish'}</b><span>${esc(d.hypothesis.slice(0, 90))}</span></div>
+      ${r && CAN_EXPORT() ? '<button class="iconbtn" data-act="copy" title="Copy as Markdown">&#10064;</button><button class="iconbtn" data-act="dl" title="Download">&#8681;</button>' : ''}<button class="iconbtn" data-act="close" title="Close">&#10005;</button></div>
     <div class="d-tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${drawer.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     <div class="d-bd" id="dbd">${drawer.tab === 'report' ? reportTab(d) : drawer.tab === 'evidence' ? evidenceTab(d) : auditTab(d)}</div>`;
   const dr = $('#drawer');
   dr.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { drawer.tab = b.dataset.tab; renderDrawer(); });
   dr.querySelector('[data-act=close]').onclick = closeDrawer;
-  if (CAN_EXPORT()) {
+  if (r && CAN_EXPORT()) {
     dr.querySelector('[data-act=dl]').onclick = () => download(d);
     dr.querySelector('[data-act=copy]').onclick = (e) => copyReport(d, e.currentTarget, true);
   }
   dr.querySelectorAll('.cite').forEach(b => b.onclick = () => { drawer.tab = 'evidence'; renderDrawer(b.dataset.q); });
   dr.querySelectorAll('.ev-h').forEach(h => h.onclick = () => h.parentElement.classList.toggle('open'));
+  const trail = dr.querySelector('#trail'); if (trail) loadTrail(d.id, trail);
   const sb = dr.querySelector('#scorebtn'); if (sb) sb.onclick = () => ground(d, dr.querySelector('#scorebox'));
   if (focusId) { const it = dr.querySelector(`[data-ev="${CSS.escape(focusId)}"]`); if (it) { it.classList.add('open', 'hl'); it.scrollIntoView({ block: 'start' }); } }
 }
@@ -232,9 +253,33 @@ function evidenceTab(d) {
       <h3>${q.kind === 'sql' ? 'Query' : q.kind === 'python' ? 'Code' : 'Keywords'}</h3><pre>${esc(q.input)}</pre>${rows}</div></div>`;
   }).join('') + `</div>`;
 }
+const STEP = { 'input.check': 'Input checked', 'run.start': 'Analysis started', 'tool.get_schema': 'Read the data dictionary',
+  'tool.run_sql': 'Queried the warehouse', 'tool.search_call_notes': 'Searched call notes', 'tool.run_python': 'Ran a computation', 'tool.submit_findings': 'Submitted findings',
+  'run.finish': 'Analysis finished', 'run.export': 'Report exported' };
+function stepNote(e) {
+  const x = e.detail || {}, out = [];
+  if (x.reason) out.push(x.reason);
+  if (x.tables) out.push('tables: ' + x.tables.join(', '));
+  if (x.rows != null) out.push(x.rows + ' rows');
+  if (x.masked && x.masked.length) out.push('masked: ' + x.masked.join(', '));
+  if (x.keywords) out.push('keywords: ' + x.keywords.join(', '));
+  if (x.status) out.push(x.status);
+  return out.join(' · ');
+}
+async function loadTrail(id, box) {
+  try {
+    const { items } = await api(`/api/runs/${id}/audit`);
+    box.innerHTML = items.length ? items.map(e => `<details class="trail"><summary><span class="when">${esc(new Date(e.ts).toLocaleTimeString())}</span>
+        <span class="what">${esc(STEP[e.action] || e.action)}<small>${esc(e.user_email || e.actor_type)}${e.agent_id ? ' via ' + esc(e.agent_id) : ''}</small>${stepNote(e) ? `<small>${esc(stepNote(e))}</small>` : ''}</span>
+        <span class="dec-${esc(e.decision)}">${esc(e.decision)}</span></summary>
+        <pre>${esc(JSON.stringify(e.detail, null, 2))}\nentry ${e.seq}, hash ${esc(e.hash.slice(0, 20))}…</pre></details>`).join('') : '<p class="mut">No entries.</p>';
+  } catch (x) { box.innerHTML = `<div class="errbox">${esc(x.message)}</div>`; }
+}
 function auditTab(d) {
   const v = d.verification, u = d.usage;
-  return `<div class="rp"><h2>Number verification</h2><p>${v.verified} of ${v.total_claims} claims matched the cited query result (${Math.round(v.coverage * 100)}%). ${v.passed ? '<span class="pill ok">Passed</span>' : '<span class="pill warn">Needs review</span>'}</p>
+  const trail = `<h2>Audit trail</h2><p class="mut">Every step taken for this analysis, by whom and through which agent. Entries are hash-chained.</p><div id="trail"><p class="mut">Loading…</p></div>`;
+  if (!d.report) return `<div class="rp"><div class="gapnote">${esc(d.error || 'The analysis did not finish.')}</div>${trail}</div>`;
+  return `<div class="rp">${trail}<h2>Number verification</h2><p>${v.verified} of ${v.total_claims} claims matched the cited query result (${Math.round(v.coverage * 100)}%). ${v.passed ? '<span class="pill ok">Passed</span>' : '<span class="pill warn">Needs review</span>'}</p>
     ${(v.unverified || []).map(b => `<div class="gapnote">${esc(b.text)}: ${esc(b.problem)}</div>`).join('')}
     <h2>Run details</h2><table class="t"><tr><th>Model</th><td>${esc(d.model)} (${esc(d.llm_mode)})</td></tr><tr><th>Access profile</th><td>${esc(d.role)}</td></tr>
       <tr><th>Model calls</th><td>${u.requests}</td></tr><tr><th>Tokens</th><td>${fmt(u.input_tokens)} in, ${fmt(u.output_tokens)} out</td></tr>

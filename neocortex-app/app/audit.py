@@ -79,6 +79,16 @@ def query(limit: int = 100, offset: int = 0, **flt) -> dict:
     return {"total": total, "items": items}
 
 
+def for_run(run_id: str) -> list[dict]:
+    """Every entry tied to one analysis, oldest first. Run events name it as the resource, tool calls in the detail."""
+    cond = (T.c.resource == run_id) | T.c.detail_json.like(f'%"run": "{run_id}"%')
+    with appdb.engine().connect() as c:
+        rows = c.execute(select(T).where(cond).order_by(T.c.seq)).fetchall()
+    return [{"seq": r.seq, "ts": r.ts.isoformat() + ("" if r.ts.tzinfo else "+00:00"), "actor_type": r.actor_type,
+             "user_email": r.user_email, "agent_id": r.agent_id, "action": r.action, "resource": r.resource,
+             "decision": r.decision, "detail": appdb.jloads(r.detail_json), "hash": r.hash} for r in rows]
+
+
 def export_csv(**flt) -> str:
     out = io.StringIO()
     w = csv.writer(out)

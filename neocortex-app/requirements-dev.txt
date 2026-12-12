@@ -1,3 +1,4 @@
 -r requirements.txt
 pytest>=8
 pgserver>=0.1  # embedded PostgreSQL for the connector tests, no Docker needed
+xlwt>=1.3  # only to build a legacy .xls file in the upload tests
