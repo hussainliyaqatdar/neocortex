@@ -5,18 +5,25 @@ unzipped-size limits are applied, spreadsheets are read without evaluating formu
 in a file is ever executed. The bytes are not stored."""
 from __future__ import annotations
 
+import codecs
 import csv
 import io
 import struct
 import zipfile
 from dataclasses import dataclass, field
+from itertools import islice
 
-MAX_BYTES = 10 * 1024 * 1024
-MAX_UNZIPPED = 100 * 1024 * 1024
+# The limits keep one upload within the memory of a small server (the free Render plan has 512 MB).
+MAX_BYTES = 50 * 1024 * 1024
+MAX_UNZIPPED = 300 * 1024 * 1024       # Office files are zip archives; this stops zip bombs
+MAX_STRUCTURED = 3 * 1024 * 1024       # YAML and JSON are parsed whole, which costs far more memory than rows do
+MAX_XML = 25 * 1024 * 1024             # text part of Word and PowerPoint files, which are loaded whole
 MAX_PAGES = 300
-MAX_ROWS = 5000            # per sheet
+MAX_ROWS = 50_000                      # across all sheets of one file
 MAX_COLS = 40
-MAX_CHARS = 120_000        # text kept from one document
+HEAD_ROWS = 120                        # the first rows of every sheet keep more columns, for exports of wide tables
+HEAD_COLS = 300
+MAX_CHARS = 120_000                    # text kept from one document, which is what a model gets to read
 
 SUPPORTED = (".pdf", ".xlsx", ".xls", ".pptx", ".ppt", ".docx", ".csv", ".tsv", ".txt", ".md", ".yaml", ".yml", ".json")
 
@@ -31,7 +38,9 @@ class Document:
     ext: str
     text: str
     sheets: list[tuple[str, list[list[str]]]] = field(default_factory=list)   # spreadsheets and CSV only
-    truncated: bool = False
+    truncated: bool = False    # text was cut at MAX_CHARS
+    rows_cut: bool = False     # spreadsheet or CSV rows beyond MAX_ROWS were not read
+    source: str = ""           # the whole file, for YAML and JSON only
 
 
 def extension(name: str) -> str:
@@ -47,16 +56,20 @@ def read(name: str, data: bytes) -> Document:
     if len(data) > MAX_BYTES:
         raise DocumentError(f"The file is too large. The limit is {MAX_BYTES // (1024 * 1024)} MB.")
     if ext in (".xlsx", ".pptx", ".docx"):
-        _check_zip(data)
+        _check_zip(data, ext)
+    if ext in (".yaml", ".yml", ".json") and len(data) > MAX_STRUCTURED:
+        raise DocumentError(f"YAML and JSON files are limited to {MAX_STRUCTURED // (1024 * 1024)} MB. "
+                            "Save a larger one as CSV or Excel.")
+    rows_cut, source = False, ""
     try:
         sheets: list[tuple[str, list[list[str]]]] = []
         if ext == ".pdf":
             text = _pdf(data)
         elif ext == ".xlsx":
-            sheets = _xlsx(data)
+            sheets, rows_cut = _xlsx(data)
             text = _sheets_text(sheets)
         elif ext == ".xls":
-            sheets = _xls(data)
+            sheets, rows_cut = _xls(data)
             text = _sheets_text(sheets)
         elif ext == ".pptx":
             text = _pptx(data)
@@ -65,10 +78,13 @@ def read(name: str, data: bytes) -> Document:
         elif ext == ".docx":
             text = _docx(data)
         else:
-            text = _decode(data)
+            encoding = _encoding(data)
+            # only the start is decoded as text: decoding all of a large file would copy it several times over
+            text = codecs.getincrementaldecoder(encoding)("replace").decode(data[:4 * (MAX_CHARS + 1)])
             if ext in (".csv", ".tsv"):
-                rows = list(csv.reader(io.StringIO(text), delimiter="\t" if ext == ".tsv" else ","))[:MAX_ROWS]
-                sheets = [("", [[c.strip() for c in r[:MAX_COLS]] for r in rows])]
+                sheets, rows_cut = _csv(data, encoding, "\t" if ext == ".tsv" else ",")
+            elif ext in (".yaml", ".yml", ".json"):
+                source = data.decode(encoding, errors="replace")
     except DocumentError:
         raise
     except Exception as e:  # noqa: BLE001 - a broken or password-protected file, whatever the library raises
@@ -76,25 +92,45 @@ def read(name: str, data: bytes) -> Document:
     text = text.strip()
     if not text:
         raise DocumentError("No text was found in the file. Scanned images are not supported.")
-    return Document(name=name, ext=ext, text=text[:MAX_CHARS], sheets=sheets, truncated=len(text) > MAX_CHARS)
+    return Document(name=name, ext=ext, text=text[:MAX_CHARS], sheets=sheets, truncated=len(text) > MAX_CHARS,
+                    rows_cut=rows_cut, source=source)
 
 
-def _check_zip(data: bytes) -> None:
+def _check_zip(data: bytes, ext: str) -> None:
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
+            if ext != ".xlsx" and sum(i.file_size for i in z.infolist() if i.filename.endswith(".xml")) > MAX_XML:
+                raise DocumentError(f"The file holds more than {MAX_XML // (1024 * 1024)} MB of text and layout data. "
+                                    "Split it and upload the parts. Pictures do not count towards this.")
             if sum(i.file_size for i in z.infolist()) > MAX_UNZIPPED:
-                raise DocumentError("The file expands to more than 100 MB. Split it and upload the parts.")
+                raise DocumentError(f"The file expands to more than {MAX_UNZIPPED // (1024 * 1024)} MB. "
+                                    "Split it and upload the parts.")
     except zipfile.BadZipFile as e:
         raise DocumentError("This does not look like a valid Office file.") from e
 
 
-def _decode(data: bytes) -> str:
-    for enc in ("utf-8-sig", "cp1252"):
-        try:
-            return data.decode(enc)
-        except UnicodeDecodeError:
-            continue
-    return data.decode("utf-8", errors="replace")
+def _encoding(data: bytes) -> str:
+    """UTF-8 if the whole file is valid UTF-8, else Windows-1252. Checked in pieces to save memory."""
+    check = codecs.getincrementaldecoder("utf-8-sig")()
+    try:
+        for i in range(0, len(data), 1024 * 1024):
+            check.decode(data[i:i + 1024 * 1024])
+        check.decode(b"", final=True)
+    except UnicodeDecodeError:
+        return "cp1252"
+    return "utf-8-sig"
+
+
+def _take(rows, room: int) -> tuple[list[list[str]], bool]:
+    """Up to `room` rows from an iterator, and whether there were more."""
+    out = [[_cell(v) for v in row[:HEAD_COLS if i < HEAD_ROWS else MAX_COLS]] for i, row in enumerate(islice(rows, room))]
+    return out, next(rows, None) is not None
+
+
+def _csv(data: bytes, encoding: str, delimiter: str):
+    stream = io.TextIOWrapper(io.BytesIO(data), encoding=encoding, errors="replace", newline="")
+    rows, cut = _take(csv.reader(stream, delimiter=delimiter), MAX_ROWS)
+    return [("", rows)], cut
 
 
 def _cell(v) -> str:
@@ -113,21 +149,31 @@ def _sheets_text(sheets: list[tuple[str, list[list[str]]]]) -> str:
     return "\n".join(out) if any(any(any(r) for r in rows) for _n, rows in sheets) else ""
 
 
-def _xlsx(data: bytes) -> list[tuple[str, list[list[str]]]]:
+def _xlsx(data: bytes):
     from openpyxl import load_workbook
     wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)   # cached values, formulas never run
     try:
-        return [(ws.title, [[_cell(v) for v in row[:MAX_COLS]] for row in ws.iter_rows(max_row=MAX_ROWS, values_only=True)])
-                for ws in wb.worksheets]
+        sheets, room, cut = [], MAX_ROWS, False
+        for ws in wb.worksheets:
+            rows, more = _take(ws.iter_rows(values_only=True), max(room, HEAD_ROWS))   # no sheet is left out
+            sheets.append((ws.title, rows))
+            room, cut = max(room - len(rows), 0), cut or more
+        return sheets, cut
     finally:
         wb.close()
 
 
-def _xls(data: bytes) -> list[tuple[str, list[list[str]]]]:
+def _xls(data: bytes):
     import xlrd
-    wb = xlrd.open_workbook(file_contents=data)
-    return [(s.name, [[_cell(v) for v in s.row_values(i)[:MAX_COLS]] for i in range(min(s.nrows, MAX_ROWS))])
-            for s in wb.sheets()]
+    wb = xlrd.open_workbook(file_contents=data, on_demand=True)     # one sheet in memory at a time
+    sheets, room, cut = [], MAX_ROWS, False
+    for i in range(wb.nsheets):
+        s = wb.sheet_by_index(i)
+        rows, more = _take((s.row_values(r) for r in range(s.nrows)), max(room, HEAD_ROWS))
+        sheets.append((s.name, rows))
+        room, cut = max(room - len(rows), 0), cut or more
+        wb.unload_sheet(i)
+    return sheets, cut
 
 
 def _pdf(data: bytes) -> str:

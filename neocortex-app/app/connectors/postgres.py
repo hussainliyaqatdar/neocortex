@@ -136,6 +136,14 @@ class Postgres(Connector):
         return {"columns": cols, "rows": [[dbmod._jsonable(v) for v in r] for r in rows[:max_rows]],
                 "truncated": truncated, "ms": int((time.monotonic() - started) * 1000)}
 
+    def readable_columns(self, db_role: str, schema: str, table: str) -> set[str] | None:
+        check_ident(db_role, "Database role")
+        sql = text(
+            "SELECT column_name FROM information_schema.columns c WHERE table_schema = :s AND table_name = :t AND "
+            "has_column_privilege(:r, quote_ident(c.table_schema) || '.' || quote_ident(c.table_name), c.column_name, 'SELECT')")
+        with self._engine().connect() as conn:
+            return {r[0] for r in conn.execute(sql, {"r": db_role, "s": schema, "t": table})}
+
     def source_policy(self, db_role: str) -> dict | None:
         check_ident(db_role, "Database role")
         ts = self.table_schemas()

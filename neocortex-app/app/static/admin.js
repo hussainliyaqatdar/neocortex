@@ -420,7 +420,7 @@ async function uploadFile(url, file) {
   return data;
 }
 
-function uploadDrawer({ title, sub, url, headers, documents, reload }) {
+function uploadDrawer({ title, sub, url, headers, documents, reload, extra = '' }) {
   const how = `Spreadsheets, CSV, YAML and JSON with clear headers (${headers}) are read directly on this server. ` +
     (CFG.llm_mode === 'live' ? `Other files are read by ${esc(CFG.model)}: emails, phone numbers and IDs are redacted first, then the text is sent to the model provider. Only upload files you are allowed to share with it.`
       : 'Other files, such as PDF or slides, need a model key. None is set, so only structured files work right now.');
@@ -428,8 +428,9 @@ function uploadDrawer({ title, sub, url, headers, documents, reload }) {
       <div class="sub2">${esc(ago(d.uploaded_at))}${d.uploaded_by ? ' by ' + esc(d.uploaded_by) : ''}</div><div class="sub2">${esc(d.note)}</div></div>
       <button class="btn sm danger" data-doc="${esc(d.id)}">Remove</button></div>`).join('') : '<p class="mut">Nothing uploaded yet.</p>';
   const dr = openDrawer(frame(title, sub, [], '', `<div class="formgrid">
+    ${extra ? `<p class="mut" style="margin:0">${extra}</p>` : ''}
     <p class="mut" style="margin:0">${how}</p>
-    <label class="fld">File (up to 10 MB)<input type="file" id="up-file" accept="${UPLOAD_TYPES}"></label>
+    <label class="fld">File (up to 50 MB)<input type="file" id="up-file" accept="${UPLOAD_TYPES}"></label>
     <div class="note">Uploading creates drafts only. Agents see nothing until you approve a draft. The file itself is not kept.</div>
     <div class="formerr" id="up-err" role="alert"></div>
     <div class="btnrow"><button class="btn primary" id="up-go">Read file and draft</button></div></div>
@@ -479,7 +480,7 @@ async function ddLoad(refresh) {
 function ddShell(inner) {
   const wh = DD.warehouses.find(x => x.id === DD.wid);
   $('#page').innerHTML = head('Data dictionary', 'Every table in the warehouse. Open one to describe it and choose what agents may read. Only approved tables and columns in scope reach the agent.',
-    `<button class="btn" id="dd-refresh">Refresh from warehouse</button><button class="btn" id="dd-upload">Upload dictionary</button><button class="btn primary" id="dd-scope">Data scope</button>`) +
+    `<button class="btn" id="dd-refresh">Refresh from warehouse</button><button class="btn primary" id="dd-scope">Data scope</button>`) +
     `<div class="toolbar"><label class="fld">Warehouse<select id="dd-wh">${DD.warehouses.map(x => `<option value="${esc(x.id)}" ${x.id === DD.wid ? 'selected' : ''}>${esc(x.name)}${x.primary ? ' (used for analysis)' : ''}${x.enabled ? '' : ' (disabled)'}</option>`).join('')}</select></label>
       ${DD.data ? `<label class="fld">Schema<select id="dd-sch"><option value="all">All schemas</option>${DD.data.schemas.map(s => `<option value="${esc(s.name)}" ${DD.schema === s.name ? 'selected' : ''}>${esc(s.name)}${s.home ? ' (default)' : ''} &middot; ${s.in_scope}/${s.tables} in scope</option>`).join('')}</select></label>` : ''}
       <div class="grow"></div>
@@ -488,10 +489,7 @@ function ddShell(inner) {
   $('#dd-sch') && ($('#dd-sch').onchange = (e) => { DD.schema = e.target.value; ddDraw(); });
   $('#dd-refresh').onclick = () => ddLoad(true);
   $('#dd-scope').onclick = ddScopeDrawer;
-  $('#dd-scope').disabled = $('#dd-upload').disabled = !DD.data;
-  $('#dd-upload').onclick = () => uploadDrawer({
-    title: 'Upload a data dictionary', sub: esc(DD.data.warehouse.name), url: `/api/admin/dictionary/${DD.wid}/documents`,
-    headers: 'table, column, description, and optionally schema and pii', documents: DD.data.documents, reload: ddLoad });
+  $('#dd-scope').disabled = !DD.data;
   $('#dd-primary') && ($('#dd-primary').onclick = (e) => busy(e.currentTarget, 'Saving…', async () => {
     await api(`/api/admin/connectors/${DD.wid}/primary`, { method: 'POST' }); toast('Agents will analyse this warehouse');
     DD.warehouses = (await api('/api/admin/dictionary/warehouses')).warehouses; ddLoad(); }));
@@ -501,7 +499,7 @@ function ddDraw() {
   const tables = DD.data.tables.filter(t => DD.schema === 'all' || t.schema === DD.schema);
   const waiting = DD.data.tables.filter(t => t.suggestion).length;
   if (!tables.length) { ddShell('<div class="panel empty">This schema has no tables you can see.</div>'); return; }
-  ddShell(`${waiting ? `<div class="notewarn">${waiting} ${waiting === 1 ? 'table has a draft' : 'tables have drafts'} from uploaded files waiting for approval. Agents cannot see drafts.</div>` : ''}
+  ddShell(`${waiting ? `<div class="notewarn">${waiting} ${waiting === 1 ? 'table has a draft' : 'tables have drafts'} waiting for approval. Agents cannot see drafts.</div>` : ''}
     <p class="sub2" style="margin:0 0 8px">${tables.filter(t => t.in_scope).length} of ${tables.length} tables in scope. A green dot means agents can read the table.</p>
     <div class="tblwrap"><table class="dt tlist"><tr><th>Table</th><th>Schema</th><th>Description</th><th>Columns in scope</th><th>Status</th></tr>
       ${tables.map(t => `<tr class="click" data-k="${esc(ddKey(t))}" tabindex="0">
@@ -531,7 +529,10 @@ function ddOpen(key) {
     const dr = openDrawer(frame(t.name, `${esc(t.schema)} &middot; ${esc(DD.data.warehouse.name)}`, [], '', `
       <div class="tbl-head">${ddStatus(t)}${t.updated_at ? `<span class="sub2">Edited ${esc(ago(t.updated_at))}${t.updated_by ? ' by ' + esc(t.updated_by) : ''}</span>` : ''}<div class="sp"></div>
         <label class="sw" title="${can ? '' : 'Only admins can change scope'}"><input type="checkbox" id="dd-in" ${d.in_scope ? 'checked' : ''} ${can && !t.name_taken_by ? '' : 'disabled'}>Available to agents</label></div>
-      ${s ? `<div class="note">Draft from <b>${esc(s.filename)}</b>, uploaded by ${esc(s.uploaded_by)}. Changed fields are highlighted. Edit anything, then approve.</div>` : ''}
+      ${s ? `<div class="note">Draft from <b>${esc(s.filename)}</b>, added by ${esc(s.uploaded_by)}. Changed fields are highlighted. Edit anything, then approve.</div>` : ''}
+      <div class="btnrow" style="margin:10px 0 4px"><button class="btn" id="dd-sample" ${DD.data.sample_blocked ? 'disabled' : ''}>Draft from database sample</button><button class="btn" id="dd-up">Upload dictionary</button></div>
+      <p class="sub2" style="margin:0 0 10px">${DD.data.sample_blocked ? esc(DD.data.sample_blocked) : 'The sample is 100 rows read with a SELECT query. The model gets a summary of each column, not the rows.'}</p>
+      <div class="formerr" id="dd-err" role="alert"></div>
       ${t.name_taken_by ? `<div class="notewarn">Agents write plain table names, and '${esc(t.name)}' is already chosen from schema '${esc(t.name_taken_by)}'. Untick that one first to use this table.</div>` : ''}
       <label class="fld dd-area">Description (what the agent is told)<textarea id="dd-desc" class="${s && s.description ? 'proposed' : ''}" placeholder="One row per ... Say what the table is for and any gotchas.">${esc(d.description)}</textarea>${changedBy(s?.description, t.description)}</label>
       ${s ? '' : `<label class="fld" style="max-width:240px;margin-top:10px">Status<select id="dd-status"><option ${d.status === 'Draft' ? 'selected' : ''}>Draft</option><option ${d.status === 'Approved' ? 'selected' : ''}>Approved</option></select>
@@ -552,6 +553,20 @@ function ddOpen(key) {
       const y = $('.d-bd', dr).scrollTop; draw(); $('#drawer .d-bd').scrollTop = y;
     };
     $$('input[data-c]', dr).forEach(i => i.onchange = i.oninput = () => { d.cols[i.dataset.c][i.dataset.f] = i.dataset.f === 'description' ? i.value : i.checked; touch(); });
+    // both ways of drafting replace what is in the drawer, so unsaved edits come first
+    const unsaved = () => { $('#dd-err', dr).textContent = dirty() ? 'Save your changes, or close and reopen the table to discard them.' : ''; return dirty(); };
+    const reopen = async () => { await ddLoad(); ddOpen(key); };
+    $('#dd-sample', dr).onclick = (e) => !unsaved() && busy(e.currentTarget, 'Reading rows and drafting…', async () => {
+      try {
+        const r = await api(`/api/admin/dictionary/${DD.wid}/tables/${encodeURIComponent(t.schema)}/${encodeURIComponent(t.name)}/sample-draft`, { method: 'POST' });
+        toast(r.document.note); closeDrawer(true); await reopen();
+      } catch (x) { $('#dd-err', dr).textContent = x.message; }
+    });
+    $('#dd-up', dr).onclick = () => !unsaved() && uploadDrawer({
+      title: `Upload a dictionary for ${t.name}`, sub: `${esc(t.schema)} &middot; ${esc(DD.data.warehouse.name)}`,
+      url: `/api/admin/dictionary/${DD.wid}/tables/${encodeURIComponent(t.schema)}/${encodeURIComponent(t.name)}/documents`,
+      headers: 'column, description, and optionally pii', documents: t.documents, reload: reopen,
+      extra: `Only <b>${esc(t.name)}</b> is drafted from this file. You can also upload this table's data (CSV or Excel, with column names in the first row): descriptions are inferred from the first 100 rows, and the model gets a summary of each column, not the rows.` });
     $('#dd-reject', dr) && armed($('#dd-reject', dr), (b) => busy(b, '…', async () => {
       await api(`/api/admin/suggestions/${s.id}`, { method: 'DELETE' }); toast('Draft rejected'); closeDrawer(true); await ddLoad();
     }));

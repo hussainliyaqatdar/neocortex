@@ -671,6 +671,12 @@ async def dictionary_view(cid: str, refresh: bool = False, user: dict = Depends(
         chosen_by_name = {t: s for (s, t) in scope}
         entries = knowledge.table_entries(cid)
         drafts = {(d["schema"], d["table"]): d for d in drafting.pending("table", cid)}
+        uploads: dict[str, list] = {}
+        for d in drafting.documents("dictionary", cid):
+            uploads.setdefault(d["table_ref"], []).append(d)
+        blocked = ("This warehouse is disabled." if not rec["enabled"]
+                   else "Needs a model key (GEMINI_API_KEY)." if settings.llm_mode != "live"
+                   else "" if connectors.cloud_ok(rec) else "Not approved for the cloud model. Approve it under Connectors.")
         schemas, tables = [], []
         for sch in sorted(cat, key=lambda x: (x != home, x)):
             n_in = 0
@@ -682,7 +688,8 @@ async def dictionary_view(cid: str, refresh: bool = False, user: dict = Depends(
                 tables.append({
                     "schema": sch, "name": tbl, "in_scope": exposed is not None, "name_taken_by": shadow,
                     "description": e.get("description", ""), "status": e.get("status", "Draft") if e else "Undocumented",
-                    "documented": bool(e), "suggestion": drafts.get((sch, tbl)), "updated_at": e.get("updated_at"), "updated_by": e.get("updated_by"),
+                    "documented": bool(e), "suggestion": drafts.get((sch, tbl)),
+                    "documents": uploads.get(drafting.table_ref(sch, tbl), []), "updated_at": e.get("updated_at"), "updated_by": e.get("updated_by"),
                     "columns": [{"name": c["name"], "type": c["type"], "in_scope": exposed is not None and c["name"] in exposed,
                                  "description": (e.get("columns", {}).get(c["name"]) or {}).get("description", ""),
                                  "pii": bool((e.get("columns", {}).get(c["name"]) or {}).get("pii"))} for c in cols]})
@@ -690,7 +697,7 @@ async def dictionary_view(cid: str, refresh: bool = False, user: dict = Depends(
         return {"warehouse": {"id": rec["id"], "name": rec["name"], "kind": rec["kind"], "enabled": bool(rec["enabled"]),
                               "primary": connectors.is_primary(rec), "home_schema": home,
                               "access_mode": rec["access_mode"], "synthetic": connectors.is_synthetic(rec)},
-                "schemas": schemas, "tables": tables, "documents": drafting.documents("dictionary", cid),
+                "schemas": schemas, "tables": tables, "sample_blocked": blocked,
                 "can_scope": "manage_connectors" in policy.ROLES[user["role"]]["permissions"]}
     try:
         return await asyncio.to_thread(build)
@@ -863,27 +870,59 @@ async def metrics_delete(mid: str, user: dict = Depends(need("edit_dictionary"))
 
 # ---- uploaded documents and the drafts made from them ------------------------------------------------------
 
+_parse_lock = asyncio.Lock()     # one large file in memory at a time
+
+
 async def _read_upload(request: Request, file: UploadFile) -> tuple[documents.Document, int]:
-    data = await file.read(documents.MAX_BYTES + 1)
     name = re.sub(r"[\x00-\x1f]", "", (file.filename or "upload").replace("\\", "/").rsplit("/", 1)[-1])[:200]
-    try:
-        return await asyncio.to_thread(documents.read, name, data), len(data)
-    except documents.DocumentError as e:
-        raise HTTPException(400, str(e)) from e
+    async with _parse_lock:
+        data = await file.read(documents.MAX_BYTES + 1)
+        try:
+            return await asyncio.to_thread(documents.read, name, data), len(data)
+        except documents.DocumentError as e:
+            raise HTTPException(400, str(e)) from e
 
 
-@app.post("/api/admin/dictionary/{cid}/documents")
-async def dictionary_upload(cid: str, request: Request, file: UploadFile, user: dict = Depends(need("edit_dictionary"))):
-    """Read an existing data dictionary and draft entries for a steward to approve."""
+async def _dictionary_table(cid: str, schema_name: str, table: str) -> tuple[dict, dict]:
+    """A dictionary can only be drafted for a table that is in a connected warehouse right now."""
     rec = _sql_connector(cid)
+    if not rec["enabled"]:
+        raise HTTPException(400, "This warehouse is disabled. Enable it under Connectors first.")
+    try:
+        cat = await asyncio.to_thread(connectors.catalog_of, rec, True)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Could not read this warehouse: {str(e).splitlines()[0][:200] if str(e) else type(e).__name__}") from e
+    if table not in cat.get(schema_name, {}):
+        raise HTTPException(404, "That table was not found in this warehouse. Refresh and try again.")
+    return rec, cat
+
+
+@app.post("/api/admin/dictionary/{cid}/tables/{schema_name}/{table}/documents")
+async def dictionary_upload(cid: str, schema_name: str, table: str, request: Request, file: UploadFile,
+                            user: dict = Depends(need("edit_dictionary"))):
+    """Draft one table's dictionary from a file: a data dictionary, a document, or an export of the table."""
+    rec, cat = await _dictionary_table(cid, schema_name, table)
     doc, size = await _read_upload(request, file)
     try:
-        out = await drafting.draft_dictionary(rec, doc, size, user)
+        out = await drafting.draft_table(rec, cat, schema_name, table, doc, size, user)
     except drafting.DraftError as e:
         raise HTTPException(400, str(e)) from e
-    except Exception as e:  # noqa: BLE001 - the warehouse could not be read
-        raise HTTPException(400, f"Could not draft from this file: {str(e).splitlines()[0][:200] if str(e) else type(e).__name__}") from e
-    audit.record("dictionary.upload", user=user, resource=f"{rec['name']}:{doc.name}", decision="allow", bytes=size,
+    audit.record("dictionary.upload", user=user, resource=f"{rec['name']}:{schema_name}.{table}:{doc.name}",
+                 decision="allow", bytes=size, drafted=out["drafted"])
+    return out
+
+
+@app.post("/api/admin/dictionary/{cid}/tables/{schema_name}/{table}/sample-draft")
+async def dictionary_sample(cid: str, schema_name: str, table: str, user: dict = Depends(need("edit_dictionary"))):
+    """Draft one table's dictionary from a sample of its rows, read with a SELECT query."""
+    rec, cat = await _dictionary_table(cid, schema_name, table)
+    try:
+        out = await drafting.draft_from_sample(rec, cat, schema_name, table, user)
+    except drafting.DraftError as e:
+        audit.record("dictionary.sample", user=user, resource=f"{rec['name']}:{schema_name}.{table}", decision="info",
+                     reason=str(e)[:300])
+        raise HTTPException(400, str(e)) from e
+    audit.record("dictionary.sample", user=user, resource=f"{rec['name']}:{schema_name}.{table}", decision="allow",
                  drafted=out["drafted"])
     return out
 

@@ -68,6 +68,18 @@ class Connector(ABC):
     def query(self, guarded_sql: str, max_rows: int, timeout_s: int, db_role: str | None = None) -> dict:
         raise ConnectorError("This connector cannot run SQL.")
 
+    def readable_columns(self, db_role: str, schema: str, table: str) -> set[str] | None:
+        """The columns this database role may SELECT, or None when the source does not say."""
+        return None
+
+    def sample(self, schema: str, table: str, columns: list[str], limit: int, timeout_s: int,
+               db_role: str | None = None) -> dict:
+        """The first rows of one table, for drafting its dictionary. The names must come from the catalog."""
+        def quote(name: str) -> str:          # a colon would otherwise be read as a query parameter
+            return '"' + name.replace('"', '""').replace(":", "\\:") + '"'
+        sql = f"SELECT {', '.join(map(quote, columns))} FROM {quote(schema)}.{quote(table)} LIMIT {int(limit)}"
+        return self.query(sql, limit, timeout_s, db_role)
+
     def source_policy(self, db_role: str) -> dict | None:
         """What the source itself lets this role read: {tables: set, denied_columns: {table: set}} or None."""
         return None

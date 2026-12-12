@@ -10,8 +10,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 
-from sqlalchemy import (Boolean, Column, DateTime, Integer, MetaData, String, Table, Text, create_engine, event,
-                        select)
+from sqlalchemy import (Boolean, Column, DateTime, Integer, MetaData, String, Table, Text, create_engine, event, inspect, select, text)
 from sqlalchemy.engine import Engine
 
 from .config import ROOT, settings
@@ -156,6 +155,7 @@ context_docs = Table(
     Column("note", Text, nullable=False, default=""),
     Column("uploaded_at", DateTime(timezone=True), default=_now),
     Column("uploaded_by", String(255), nullable=True),
+    Column("table_ref", String(250), nullable=True),                    # dictionary uploads: ["schema", "table"]
 )
 
 # A draft waiting for a person to approve or reject it. Agents never read this table.
@@ -189,6 +189,10 @@ def engine() -> Engine:
 
 def init() -> None:
     meta.create_all(engine())
+    # create_all does not add columns to tables that already exist
+    if "table_ref" not in {c["name"] for c in inspect(engine()).get_columns("context_docs")}:
+        with engine().begin() as c:
+            c.execute(text("ALTER TABLE context_docs ADD COLUMN table_ref VARCHAR(250)"))
 
 
 def new_id() -> str:
