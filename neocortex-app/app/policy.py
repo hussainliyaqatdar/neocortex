@@ -26,30 +26,35 @@ PERMISSIONS = {
     "manage_connectors": "Manage connectors",
 }
 _ALL = set(PERMISSIONS)
+# Source keys are connector categories. "sql" and "calls" existed first.
+SOURCES = ("sql", "calls", "clickstream", "support", "recordings")
+SOURCE_NAMES = {"clickstream": "Product analytics", "support": "Support tickets (Zendesk)",
+                "recordings": "Survey feedback"}
+ALL_SOURCES = {s: True for s in SOURCES}
 
 ROLES: dict[str, dict] = {
     "admin": {
         "label": "Admin", "description": "Manages users, connectors, policy and the audit log. Sees every field.",
         "permissions": _ALL, "can_admin": True,
-        "policy": {"actions": {"run": True, "view": True, "export": True}, "sources": {"sql": True, "calls": True},
+        "policy": {"actions": {"run": True, "view": True, "export": True}, "sources": dict(ALL_SOURCES),
                    "fields": {}},
     },
     "steward": {
         "label": "Steward", "description": "Owns the dictionary and metrics. Runs analyses. No user or connector admin.",
         "permissions": {"run_analysis", "view_reports", "export", "edit_dictionary", "approve_metrics"}, "can_admin": False,
-        "policy": {"actions": {"run": True, "view": True, "export": True}, "sources": {"sql": True, "calls": True},
+        "policy": {"actions": {"run": True, "view": True, "export": True}, "sources": dict(ALL_SOURCES),
                    "fields": {"customers.email": "deny", "customers.name": "deny"}},
     },
     "pm": {
         "label": "PM", "description": "Runs analyses and exports reports. Personal data columns are hidden.",
         "permissions": {"run_analysis", "view_reports", "export"}, "can_admin": False,
-        "policy": {"actions": {"run": True, "view": True, "export": True}, "sources": {"sql": True, "calls": True},
+        "policy": {"actions": {"run": True, "view": True, "export": True}, "sources": dict(ALL_SOURCES),
                    "fields": {"customers.email": "deny", "customers.name": "deny"}},
     },
     "reviewer": {
         "label": "Reviewer", "description": "Reads reports and evidence. Cannot start analyses or export.",
         "permissions": {"view_reports"}, "can_admin": False,
-        "policy": {"actions": {"run": False, "view": True, "export": False}, "sources": {"sql": True, "calls": True},
+        "policy": {"actions": {"run": False, "view": True, "export": False}, "sources": dict(ALL_SOURCES),
                    "fields": {"customers.email": "deny", "customers.name": "deny"}},
     },
 }
@@ -77,6 +82,7 @@ class EffectivePolicy:
     notes: list[str] = field(default_factory=list)   # why something is unavailable, shown in reports
     schema_of: dict = field(default_factory=dict)    # plain table name -> the schema it is read from
     home_schema: str = ""                            # tables here are addressed by plain name, others are qualified
+    app_sources: dict = field(default_factory=dict)  # category -> connector id, for OAuth sources this user may use
 
 
 def validate_policy(p: dict) -> dict:
@@ -86,7 +92,7 @@ def validate_policy(p: dict) -> dict:
         if k in p:
             if not isinstance(p[k], dict):
                 raise ValueError(f"{k} must be an object")
-            allowed = {"actions": ("run", "view", "export"), "sources": ("sql", "calls")}[k]
+            allowed = {"actions": ("run", "view", "export"), "sources": SOURCES}[k]
             out[k] = {a: bool(v) for a, v in p[k].items() if a in allowed}
     return out
 
@@ -173,20 +179,33 @@ def effective(user: dict) -> EffectivePolicy:
             notes.append(f"Call notes unavailable: connector is {why}.")
     calls_allowed = bool(run_ok and calls_id)
 
+    # ---- OAuth sources: product analytics, support tickets, survey feedback
+    app_sources: dict[str, str] = {}
+    for category, label in SOURCE_NAMES.items():
+        rec = connectors.primary(category, only_usable=False)
+        if not rec or not pol["sources"].get(category):
+            continue
+        ok, why = connectors.usable(rec)
+        if not ok:
+            notes.append(f"{label} unavailable: connector is {why}.")
+        elif run_ok:
+            app_sources[category] = rec["id"]
+
     return EffectivePolicy(
         user_id=user["id"], email=user["email"], name=user["name"], key=role, label=meta["label"],
         description=meta["description"], can_admin=meta["can_admin"], permissions=frozenset(meta["permissions"]),
         actions=pol["actions"], tables=frozenset(tables), denied_columns={t: frozenset(c) for t, c in denied.items()},
         masked_columns=masked, sql_allowed=sql_allowed, calls_allowed=calls_allowed,
         sql_connector_id=sql_id, calls_connector_id=calls_id, db_role=db_role, notes=notes,
-        schema_of=schema_of, home_schema=home)
+        schema_of=schema_of, home_schema=home, app_sources=app_sources)
 
 
 def preview_tree(ep: EffectivePolicy) -> dict:
     """What this user's agent can reach. Used by the admin 'View as user' page (FR-R7)."""
     sql_rec = connectors.get(ep.sql_connector_id) if ep.sql_connector_id else None
     tree = {"role": ep.key, "actions": ep.actions, "notes": ep.notes, "db_role": ep.db_role,
-            "sources": {"sql": ep.sql_allowed, "calls": ep.calls_allowed}, "tables": []}
+            "sources": {"sql": ep.sql_allowed, "calls": ep.calls_allowed,
+                        **{c: c in ep.app_sources for c in SOURCE_NAMES}}, "tables": []}
     if sql_rec:
         schema = connectors.schema_of(sql_rec)
         for t in sorted(ep.tables):

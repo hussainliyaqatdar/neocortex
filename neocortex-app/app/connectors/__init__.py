@@ -8,29 +8,29 @@ from datetime import datetime, timezone
 
 from sqlalchemy import delete as sa_delete, insert, update
 
-from .. import appdb, security
+from .. import appdb, oauth, security
 from ..config import settings
 from .base import Connector, ConnectorError, PlannedConnector
 from .demo_warehouse import DemoWarehouse
 from .granola import Granola
+from .hotjar import Hotjar
+from .mcp import Amplitude, Mixpanel
 from .postgres import Postgres
+from .snowflake import Snowflake
+from .zendesk import Zendesk
 
-REGISTRY: dict[str, type[Connector]] = {c.kind: c for c in (DemoWarehouse, Postgres, Granola)}
+REGISTRY: dict[str, type[Connector]] = {c.kind: c for c in (
+    DemoWarehouse, Postgres, Snowflake, Mixpanel, Amplitude, Zendesk, Hotjar, Granola)}
 
 PLANNED = [
-    PlannedConnector("mixpanel", "Mixpanel", "clickstream", 1, "Event catalog, funnels, retention. Wave 1, next slice."),
-    PlannedConnector("zendesk", "Zendesk", "support", 1, "Ticket search, tags, conversations, CSAT. Wave 1, next slice."),
-    PlannedConnector("hotjar", "Hotjar", "recordings", 1, "Feedback and survey API plus recording metadata import. Wave 1, next slice."),
-    PlannedConnector("snowflake", "Snowflake", "sql", 2, "Wave 2."),
     PlannedConnector("redshift", "AWS Redshift", "sql", 2, "Wave 2."),
-    PlannedConnector("amplitude", "Amplitude", "clickstream", 2, "Wave 2."),
     PlannedConnector("freshdesk", "Freshdesk", "support", 2, "Wave 2."),
     PlannedConnector("databricks", "Databricks", "sql", 3, "Wave 3."),
     PlannedConnector("athena", "AWS Athena", "sql", 3, "Wave 3."),
 ]
 
 CATEGORIES = {"sql": "Databases and warehouses", "clickstream": "Clickstream events", "support": "Customer support",
-              "calls": "Sales and CS calls", "recordings": "Session recordings"}
+              "calls": "Sales and CS calls", "recordings": "Surveys and feedback"}
 
 
 def catalog() -> list[dict]:
@@ -95,7 +95,17 @@ def public(rec: dict) -> dict:
         "last_test_ok": rec.get("last_test_ok"), "last_test_detail": rec.get("last_test_detail"),
         "last_test_ms": rec.get("last_test_ms"), "created_by": rec.get("created_by"),
         "primary": is_primary(rec), "table_schemas": appdb.jloads(rec["config_json"]).get("table_schemas") or {},
+        "auth": cls.auth if cls else "", **(_auth_view(rec) if cls and cls.auth else {}),
     }
+
+
+def _auth_view(rec: dict) -> dict:
+    inst = instance(rec)
+    return {"oauth": inst.status(), "setup_help": inst.setup_help()}
+
+
+def dialect_of(rec: dict) -> str:
+    return instance(rec).dialect
 
 
 def list_all() -> list[dict]:
@@ -129,6 +139,9 @@ def cloud_ok(rec: dict | None) -> bool:
 def usable(rec: dict) -> tuple[bool, str]:
     if not rec["enabled"]:
         return False, "disabled"
+    cls = REGISTRY.get(rec["kind"])
+    if cls and cls.auth and not instance(rec).status()["connected"]:
+        return False, "not connected"
     if settings.llm_mode == "live" and not is_synthetic(rec) and not rec["cloud_approved"]:
         return False, "not approved for the cloud model"
     return True, ""
@@ -172,6 +185,7 @@ def create(kind: str, name: str, values: dict, access_mode: str, user: dict | No
     if not 2 <= len(name) <= 80:
         raise ConnectorError("Give the connector a name of 2 to 80 characters.")
     cfg, sec = _split(kind, values)
+    cfg = REGISTRY[kind].clean(cfg)
     _validate_required(kind, cfg, sec)
     cid = appdb.new_id()
     with appdb.engine().begin() as c:
@@ -197,6 +211,7 @@ def edit(cid: str, *, name: str | None = None, values: dict | None = None, acces
     for k in clear_secrets or []:
         sec.pop(k, None)               # revoke
     if not REGISTRY[rec["kind"]].builtin:
+        cfg = REGISTRY[rec["kind"]].clean(cfg)
         _validate_required(rec["kind"], cfg, sec)
     vals: dict = {"config_json": json.dumps(cfg), "secret_enc": security.encrypt(json.dumps(sec)) if sec else None}
     if name is not None:
@@ -207,7 +222,15 @@ def edit(cid: str, *, name: str | None = None, values: dict | None = None, acces
         vals["access_mode"] = _check_mode(rec["kind"], access_mode)
     with appdb.engine().begin() as c:
         c.execute(update(appdb.connectors).where(appdb.connectors.c.id == cid).values(**vals))
+    if REGISTRY[rec["kind"]].auth:
+        oauth.forget_if_stale(instance(get(cid)))     # a token never follows a changed account or client
+        forget_cached(cid)
     return get(cid)
+
+
+def forget_cached(cid: str) -> None:
+    _schema_cache.pop(cid, None)
+    _catalog_cache.pop(cid, None)
 
 
 def set_enabled(cid: str, enabled: bool) -> dict:
@@ -223,6 +246,11 @@ def set_cloud_approval(cid: str, approved: bool) -> dict:
 
 
 def delete(cid: str) -> None:
+    rec = get(cid)
+    if rec and REGISTRY.get(rec["kind"]) and REGISTRY[rec["kind"]].auth:
+        oauth.disconnect(instance(rec))
+        oauth.forget(cid)
+    forget_cached(cid)
     with appdb.engine().begin() as c:
         c.execute(sa_delete(appdb.connectors).where(appdb.connectors.c.id == cid))
 

@@ -11,13 +11,13 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import insert, select, update
 
 from . import (appdb, audit, connectors, db, documents, drafting, exports, fake_llm, granola, intake, knowledge, policy,
-               security, spike, tracing)
+               oauth, security, spike, tracing)
 from .config import settings
 from .pipeline import execute_run
 from .redact import redactor
@@ -25,6 +25,7 @@ from .runs import now_iso, store
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("neocortex")
+logging.getLogger("uvicorn.access").addFilter(oauth.HideCallbackQuery())   # never log the one-time OAuth code
 STATIC = Path(__file__).resolve().parent / "static"
 COOKIE = "nc_session"
 
@@ -258,8 +259,9 @@ async def config(user: dict = Depends(me)):
 async def whoami(user: dict = Depends(me)):
     ep = await asyncio.to_thread(policy.effective, user)
     return {"user": public_user(user), "actions": ep.actions, "notes": ep.notes,
-            "sources": {"warehouse": ep.sql_allowed, "tickets": ep.sql_allowed and "support_tickets" in ep.tables,
-                        "calls": ep.calls_allowed}}
+            "sources": {"warehouse": ep.sql_allowed, "calls": ep.calls_allowed,
+                        "tickets": (ep.sql_allowed and "support_tickets" in ep.tables) or "support" in ep.app_sources,
+                        "clickstream": "clickstream" in ep.app_sources, "recordings": "recordings" in ep.app_sources}}
 
 
 class NewRun(BaseModel):
@@ -293,7 +295,7 @@ async def create_run(body: NewRun, user: dict = Depends(need("run_analysis"))):
     if settings.llm_mode == "live" and store.runs_today() >= settings.max_runs_per_day:
         raise HTTPException(429, f"Daily limit of {settings.max_runs_per_day} live runs reached. Try again tomorrow.")
     # input guardrail: nothing is queried and no run is created unless this reads as a product hypothesis
-    used = [connectors.get(cid) for cid in (ep.sql_connector_id, ep.calls_connector_id) if cid]
+    used = [connectors.get(cid) for cid in (ep.sql_connector_id, ep.calls_connector_id, *ep.app_sources.values()) if cid]
     verdict = await intake.check(h, user["id"], share_content=all(connectors.cloud_ok(r) for r in used))
     if not verdict.accepted:
         audit.record("input.rejected", user=user, resource="", decision="deny", question=redactor.text(h),
@@ -510,10 +512,86 @@ def _cerr(e: Exception) -> HTTPException:
 
 
 @app.get("/api/admin/connectors")
-async def connectors_list(user: dict = Depends(need("manage_connectors"))):
+async def connectors_list(request: Request, user: dict = Depends(need("manage_connectors"))):
     recs = await asyncio.to_thread(connectors.list_all)
+    try:
+        uri, uri_problem = oauth.redirect_uri(str(request.base_url)), ""
+    except oauth.OAuthError as e:
+        uri, uri_problem = "", str(e)
     return {"connectors": [connectors.public(r) for r in recs], "catalog": connectors.catalog(),
-            "categories": connectors.CATEGORIES, "cloud_mode": settings.llm_mode == "live"}
+            "categories": connectors.CATEGORIES, "cloud_mode": settings.llm_mode == "live",
+            "redirect_uri": uri, "redirect_problem": uri_problem}
+
+
+# ---- OAuth connections -------------------------------------------------------------------------------------
+
+def _oauth_connector(cid: str):
+    rec = connectors.get(cid)
+    cls = connectors.REGISTRY.get(rec["kind"]) if rec else None
+    if not cls or not cls.auth:
+        raise HTTPException(404, "Connector not found.")
+    return rec, connectors.instance(rec)
+
+
+@app.post("/api/admin/connectors/{cid}/oauth/start")
+async def oauth_start(cid: str, request: Request, user: dict = Depends(need("manage_connectors"))):
+    """Sign-in connectors get the vendor URL to open. Client-credentials connectors connect straight away."""
+    rec, conn = _oauth_connector(cid)
+    try:
+        if conn.auth == "oauth_client":
+            await asyncio.to_thread(oauth.connect_client, conn, user)
+            connectors.forget_cached(cid)
+            audit.record("connector.oauth_connected", user=user, resource=rec["name"], decision="allow", kind=rec["kind"])
+            res = await asyncio.to_thread(connectors.run_test, cid)
+            return {"connected": True, "test": res}
+        url = await asyncio.to_thread(oauth.start, conn, user, request.cookies.get(COOKIE),
+                                      oauth.redirect_uri(str(request.base_url)))
+    except connectors.ConnectorError as e:
+        audit.record("connector.oauth_failed", user=user, resource=rec["name"], decision="info", reason=str(e)[:200])
+        raise _cerr(e) from e
+    audit.record("connector.oauth_start", user=user, resource=rec["name"], decision="allow", kind=rec["kind"])
+    return {"url": url}
+
+
+@app.post("/api/admin/connectors/{cid}/oauth/disconnect")
+async def oauth_disconnect(cid: str, user: dict = Depends(need("manage_connectors"))):
+    rec, conn = _oauth_connector(cid)
+    message = await asyncio.to_thread(oauth.disconnect, conn)
+    connectors.forget_cached(cid)
+    audit.record("connector.oauth_disconnect", user=user, resource=rec["name"], decision="allow", detail=message)
+    return {"message": message, "connector": connectors.public(connectors.get(cid))}
+
+
+def _back(result: str, cid: str = "") -> RedirectResponse:
+    query = f"oauth={result}" + (f"&cid={cid}" if cid else "")
+    return RedirectResponse(f"/admin?{query}#connectors", status_code=303)
+
+
+@app.get(oauth.CALLBACK_PATH)
+async def oauth_callback(request: Request, state: str = "", code: str = "", error: str = ""):
+    """Where the vendor sends the browser after sign-in. Not under /api, so it checks the session itself.
+    The address it redirects to carries only a fixed result word, never anything from the vendor."""
+    token = request.cookies.get(COOKIE)
+    user = await asyncio.to_thread(security.user_for_token, token)
+    if not user or "manage_connectors" not in policy.ROLES.get(user["role"], policy.ROLES["pm"])["permissions"]:
+        return _back("signin")
+    cid = ""
+    try:
+        pending = await asyncio.to_thread(oauth.take_pending, state, user, token)
+        cid = pending["connector_id"]
+        rec, conn = _oauth_connector(cid)
+        if error or not code:
+            raise oauth.OAuthError("The sign-in was not approved.", "denied")
+        await asyncio.to_thread(oauth.finish, conn, pending, code, user)
+    except (connectors.ConnectorError, HTTPException) as e:
+        reason = getattr(e, "code", "failed")
+        audit.record("connector.oauth_failed", user=user, resource=cid, decision="info", reason=reason)
+        return _back(reason if reason in ("denied", "expired", "wrong_session", "changed", "invalid_grant",
+                                          "invalid_client", "invalid_scope") else "failed", cid)
+    connectors.forget_cached(cid)
+    audit.record("connector.oauth_connected", user=user, resource=rec["name"], decision="allow", kind=rec["kind"])
+    await asyncio.to_thread(connectors.run_test, cid)
+    return _back("connected", cid)
 
 
 @app.post("/api/admin/connectors")

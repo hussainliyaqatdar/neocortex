@@ -171,6 +171,35 @@ suggestions = Table(
 )
 
 
+# ---- OAuth connections. Everything sensitive is Fernet-encrypted.
+oauth_tokens = Table(
+    "oauth_tokens", meta,
+    Column("connector_id", String(32), primary_key=True),
+    Column("data_enc", Text, nullable=False),                          # access and refresh token
+    Column("binding", String(64), nullable=False),                     # endpoint, client and scope they were issued for
+    Column("expires_at", DateTime(timezone=True), nullable=True),
+    Column("needs_reconnect", Boolean, nullable=False, default=False),
+    Column("connected_by", String(255), nullable=True),
+    Column("connected_at", DateTime(timezone=True), default=_now),
+)
+
+oauth_pending = Table(
+    "oauth_pending", meta,
+    Column("state_hash", String(64), primary_key=True),
+    Column("connector_id", String(32), nullable=False),
+    Column("user_id", String(32), nullable=False),
+    Column("session_hash", String(64), nullable=False),
+    Column("data_enc", Text, nullable=False),                          # PKCE verifier and redirect URI
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+)
+
+oauth_clients = Table(
+    "oauth_clients", meta,
+    Column("connector_id", String(32), primary_key=True),
+    Column("data_enc", Text, nullable=False),                          # client id registered with the vendor
+)
+
+
 @lru_cache(maxsize=1)
 def engine() -> Engine:
     url = settings.app_database_url

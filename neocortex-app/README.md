@@ -1,19 +1,21 @@
-# NeoCortex (Phase 1: access control and connectors)
+# NeoCortex (Phase 3: analyst loop)
 
 The NeoCortex agentic product analyst. A PM types a hypothesis and gets a cited report.
-Phase 0 proved the build (OpenAI Agents SDK, Gemini 3.8 Flash, Langfuse Cloud, Granola). Phase 1 adds the access layer.
+Phase 0 proved the build (OpenAI Agents SDK, Gemini 3.8 Flash, Langfuse Cloud, Granola). Phase 1 added the access layer.
+Phase 3 adds a team of specialist agents, code mode, evals, and five data sources connected by OAuth.
 Spec: `../docs/NeoCortex_MVP_PRD.md`.
 
 ## What is real and what is scripted
 
 | Part | Status |
 |---|---|
-| Agents SDK pipeline (planner, analyst, writer) | Real |
+| Agents SDK pipeline | Real. Planner, a lead analyst that calls specialists (transactions, usage, support and feedback, calls, sizing), then a writer and a verifier |
+| Code mode | Real. Specialists write Python that reads data through the gateway. Rows stay in the script and only summaries reach the model |
 | Sign-in, users, roles, per-user policy | Real. Local email and password. Company SSO (OIDC) is not built yet |
 | Policy gateway on every agent tool call | Real. Role plus per-user limits (actions, sources) plus connector exposure plus the source's own grants. The stricter always wins |
 | Column protection | Roles hide customer names and emails from non-admins, inside the SQL. Anything finer is set by the database admin on the connector's credentials |
 | Audit trail | Real. Append-only and hash-chained. Shown on each analysis. The full log can be verified and exported through the admin API |
-| Connectors | Demo warehouse, PostgreSQL and Granola are real. Mixpanel, Zendesk and Hotjar are shown as planned |
+| Connectors | Demo warehouse, PostgreSQL, Snowflake, Mixpanel, Amplitude, Zendesk, Hotjar and Granola are built. The five OAuth ones are tested against a fake vendor only, never a real account. Redshift, Freshdesk, Databricks and Athena are shown as planned |
 | Connector secrets | Encrypted at rest (Fernet) and never returned by the API |
 | PostgreSQL access modes | Manual, mirror (applies the database's own grants) and impersonate (runs as the user's database role, so row-level security applies). Tested against a real embedded Postgres |
 | Model | Scripted demo model with no key. Gemini 3.8 Flash when `GEMINI_API_KEY` is set |
@@ -29,12 +31,33 @@ Set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in `.env` and restart. Each 
 - Agent, model and tool spans are nested under it by the OpenInference OpenAI Agents integration. Every model call is its own generation with model name, token counts and role-labeled messages.
 - Tool spans carry the gateway decision (allow or deny, tables, masked columns, rows). Denied calls show as warnings.
 - The trace has a pseudonymous user id (never an email), the environment, the release, and the run id, role and model as metadata. Failed runs are marked ERROR.
-- Scores: `citation_coverage` (0 to 1) and `verifier_passed` (boolean).
+- Scores: `citation_coverage` (0 to 1), `verifier_passed`, `schema_valid`, `no_pii`, `no_access_leak` (boolean) and `run_time_seconds`.
 - Personal data is redacted twice, in the SDK and again at export. If a run used a source that is not approved for the cloud, only the structure of the trace is exported, never its content.
 - `LANGFUSE_TRACING_ENVIRONMENT` defaults to `development` locally and `production` on Render. `APP_RELEASE` defaults to the git commit on Render.
 
 Settings > Spike checks has a trace masking check, and `tests/test_tracing.py` captures real spans from a full run in memory.
 
+
+## Connect a source with OAuth
+
+An admin does this once per source under **Settings > Connectors**. Each card shows the steps for that vendor and the
+redirect URL to register.
+
+| Source | How NeoCortex signs in | What you need | What agents can read |
+|---|---|---|---|
+| Mixpanel | OAuth with PKCE through Mixpanel's MCP server | Region (US, EU, IN). The app registers itself. An org admin may need to turn MCP on | A fixed list of read-only MCP tools |
+| Amplitude | OAuth with PKCE through Amplitude's MCP server | Region (US, EU). The app registers itself. Amplitude's docs list MCP for Enterprise plans | A fixed list of read-only MCP tools |
+| Zendesk | OAuth authorization code with PKCE | Subdomain, plus an OAuth client you create in Zendesk (scope `read`) | Ticket search, only the fields you list. Never the requester |
+| Snowflake | OAuth authorization code with PKCE | Account, warehouse, database, a read-only role and a security integration (the card shows the SQL) | One SELECT at a time, through the same SQL guard as PostgreSQL. Admin roles are refused |
+| Hotjar | OAuth client credentials (no browser step) | Client id, client secret, site id | Survey responses. The API serves no session recordings |
+
+- Mixpanel and Amplitude REST APIs have no OAuth, which is why they go through their MCP servers.
+- Tokens are encrypted with `SECRET_KEY`, never returned by the API, refreshed automatically and revoked on disconnect where the vendor allows it.
+- A token is tied to the account and client it was issued for. Changing either drops it.
+- The redirect URL uses `PUBLIC_BASE_URL` (on Render, the service URL is picked up automatically). Without it, only localhost works.
+- **The connection reads as the person who approved it.** Every NeoCortex user who has that source switched on sees what that vendor account can see. Approve with a least-privilege account.
+- Approve a source for the cloud model on its card before its content is included in Langfuse traces.
+- Hotjar's official API pages could not be read while this was built, so the Hotjar calls follow third-party summaries. Check them on your first real connection.
 
 ## Run locally
 
@@ -58,6 +81,18 @@ Score the check against the labelled cases in `evals/hypothesis_cases.yaml`:
 ```powershell
 .venv\Scripts\python.exe -m evals.run_hypothesis_eval
 ```
+
+### Analysis evals
+
+`evals/analysis_cases.yaml` holds four cases on the seeded data. It is a draft: a person has not reviewed the expected answers.
+
+```powershell
+.venv\Scripts\python.exe -m evals.run_analysis_eval
+.venv\Scripts\python.exe -m evals.run_analysis_eval --langfuse
+```
+
+The first prints scores: verdict, honest confidence, named gaps, citation coverage, schema validity, personal data, access leaks and numeric accuracy against `data/ground_truth.json` (gate 0.95). It uses a throwaway app database. The second also creates the dataset `neocortex-analysis-v0` and records an experiment in your Langfuse project.
+With a Gemini key the run uses the real model and costs money. Every live trace also gets the scores `schema_valid`, `no_pii`, `no_access_leak` and `run_time_seconds`.
 
 Each analysis has an **Audit** tab with every step taken for it: who asked, which tools ran, what was allowed or denied. Admins and reviewers switch the history to **Everyone** to open other people's analyses. Sign-ins and admin changes are still logged, with no screen: use `/api/admin/audit`, `/api/admin/audit/export.csv` and `/api/admin/audit/verify`.
 
@@ -91,7 +126,8 @@ The last one tests the known Gemini risk. The pipeline already splits tool use f
 Notes:
 - The free web tier sleeps when idle and has an ephemeral disk. Without a Postgres database for app state, users, connectors and the audit log reset on redeploy.
   `render.yaml` has a commented block for a free Postgres (it expires after about 30 days). Do not change `SECRET_KEY` later, or saved connector secrets become unreadable.
-- `MAX_RUNS_PER_DAY` caps live Gemini runs (default 30) to bound cost.
+- `RUN_TIMEOUT_S` stops an analysis that takes too long (default 600 seconds).
+- `MAX_RUNS_PER_DAY` caps live Gemini runs (default 30) to bound cost. A run with all specialists made 20 to 40 model calls in testing.
 - Do not set `DEMO_USERS` on a shared deployment.
 
 ## Known limits
@@ -99,7 +135,12 @@ Notes:
 - No company SSO yet. Sign-in is local email and password with login throttling and 12-hour sessions.
 - Login throttling is per server process, so it resets on restart and is not shared across instances.
 - The Python sandbox is process-level restriction, not container isolation.
+- Data from Mixpanel, Amplitude, Zendesk and Hotjar is not filtered per table or column. The controls are the vendor account's own permissions, the per-user source switch and redaction.
+- Two report rules are enforced in code: a missing source caps confidence at Medium, and an Inconclusive or Not supported verdict has no size.
+- The verifier checks that each number appears in the result it cites. It does not check that the query behind it was the right one.
+- Sizing follows one fixed method, but the model still writes the script, so figures can differ between runs.
+- Not built from Phase 3: Redshift and Freshdesk connectors, clarifying questions and an editable plan, thumbs up or down, resuming a run.
 - Redaction removes names only if they are in the known-names list. Presidio NER is later.
 - Mirror and impersonate modes are tested on PostgreSQL only. Mixpanel, Zendesk and Hotjar connectors are not built.
-- Run history is kept in the app database. Agent-side audit entries cover schema reads, SQL, call searches, the Python sandbox and findings submission.
+- Run history is kept in the app database. Agent-side audit entries cover schema reads, SQL, call, ticket, survey and analytics reads, the Python sandbox and findings submission.
 - Gemini price in the cost estimate is a configurable assumption (`COST_IN_PER_M`, `COST_OUT_PER_M`).

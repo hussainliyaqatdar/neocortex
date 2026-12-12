@@ -149,8 +149,13 @@ def live_app(exporter):
     th.join(timeout=10)
 
 
-def test_real_run_produces_one_well_formed_trace(exporter, live_app):
+def test_real_run_produces_one_well_formed_trace(exporter, live_app, monkeypatch):
+    from app import fake_llm
+
     from .conftest import SAM, Api
+    # Specialists are only offered sources the user can read, so force one refused call from inside code mode.
+    blocked = 'try:\n    query("SELECT email FROM customers")\nexcept RuntimeError:\n    pass\n'
+    monkeypatch.setattr(fake_llm, "USAGE_CODE", blocked + fake_llm.USAGE_CODE)
     exporter.clear()
     d = Api(live_app, SAM).run("Does slow shipping reduce retention?")
     assert d["status"] == "done", d.get("error")
@@ -177,7 +182,7 @@ def test_real_run_produces_one_well_formed_trace(exporter, live_app):
         assert a.get("llm.model_name") and a.get("llm.token_count.total", 0) > 0
     # Gateway decisions sit on tool spans, and denied calls are warnings, not silent.
     tools = {s.name for s in kinds["TOOL"]}
-    assert {"run_sql", "submit_findings"} <= tools
+    assert {"usage_specialist", "run_code", "run_sql", "submit_findings"} <= tools
     denied = [s for s in kinds["TOOL"] if '"decision": "deny"' in str(_attrs(s).get("langfuse.observation.metadata.gateway"))]
     assert denied and all(_attrs(s).get("langfuse.observation.level") == "WARNING" for s in denied)
     # The root output is what a reviewer needs at a glance.

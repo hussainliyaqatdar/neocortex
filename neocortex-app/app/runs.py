@@ -39,6 +39,7 @@ class Run:
     usage: dict = field(default_factory=lambda: {"requests": 0, "input_tokens": 0, "output_tokens": 0})
     trace_url: str | None = None
     error: str | None = None
+    saved: dict = field(default_factory=dict)   # named values code saved for the sizing step. Not sent to the model.
     started_ts: float = field(default_factory=time.time)
     elapsed_s: float | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)

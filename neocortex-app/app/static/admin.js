@@ -96,15 +96,42 @@ ROUTES.spike = async () => {
 };
 
 /* ---------------------------------------------------------------- connectors */
-let CONN = { list: [], catalog: [], categories: {}, cloud: false };
+const SOURCE_LABELS = [['sql', 'Query the warehouse'], ['calls', 'Search call notes'], ['clickstream', 'Query product analytics (Mixpanel, Amplitude)'],
+  ['support', 'Search support tickets (Zendesk)'], ['recordings', 'Search survey feedback (Hotjar)']];
+let CONN = { list: [], catalog: [], categories: {}, cloud: false, redirect: '', redirectProblem: '' };
 let CUR = null;   // { id, tab }
 
-const connStatus = (c) => !c.enabled ? pill('Disabled', 'gray') : c.last_test_ok === true ? pill('Connected', 'ok') : c.last_test_ok === false ? pill('Test failed', 'bad') : pill('Not tested', 'gray');
+const connStatus = (c) => !c.enabled ? pill('Disabled', 'gray') : c.auth && c.oauth.needs_reconnect ? pill('Reconnect needed', 'bad') : c.auth && !c.oauth.connected ? pill('Not connected', 'gray') : c.last_test_ok === true ? pill('Connected', 'ok') : c.last_test_ok === false ? pill('Test failed', 'bad') : pill('Not tested', 'gray');
 const connFlags = (c) => (CONN.cloud && !c.synthetic && !c.cloud_approved ? ' ' + pill('Needs cloud approval', 'warn') : '') + (c.synthetic ? ' ' + pill('Synthetic data', 'info') : '');
 
 async function loadConnectors() {
   const d = await api('/api/admin/connectors');
-  CONN = { list: d.connectors, catalog: d.catalog, categories: d.categories, cloud: d.cloud_mode };
+  CONN = { list: d.connectors, catalog: d.catalog, categories: d.categories, cloud: d.cloud_mode, redirect: d.redirect_uri, redirectProblem: d.redirect_problem };
+}
+
+const connSummary = (c) => c.category === 'sql' ? `Access: ${esc(c.access_mode)}<br>${c.exposed_tables} tables, ${c.exposed_columns} columns exposed`
+  : c.auth ? (c.oauth.connected ? `Connected by ${esc(c.oauth.connected_by || 'an admin')}<br>Read only${c.primary ? ', used for analysis' : ''}` : 'Sign in to use this source') : '';
+
+const OAUTH_RESULT = {
+  connected: 'Connected. Check the test result on the connector.',
+  denied: 'The sign-in was not approved. Nothing was connected.',
+  expired: 'The sign-in link expired. Choose Connect again.',
+  wrong_session: 'The sign-in came back to a different session. Choose Connect again.',
+  changed: 'The settings changed during sign-in. Choose Connect again.',
+  signin: 'Sign in to NeoCortex, then choose Connect again.',
+  invalid_client: 'The vendor rejected the client ID or secret.',
+  invalid_grant: 'The vendor rejected the sign-in code. Choose Connect again.',
+  invalid_scope: 'The vendor rejected the requested access. Check the role or client scopes.',
+  failed: 'The connection failed. Check the settings and try again.',
+};
+
+/* The vendor's sign-in lands back here with ?oauth=result. Show it once and tidy the address. */
+function oauthReturn() {
+  const q = new URLSearchParams(location.search), result = q.get('oauth');
+  if (!result) return;
+  history.replaceState(null, '', location.pathname + '#connectors');
+  toast(OAUTH_RESULT[result] || OAUTH_RESULT.failed, result !== 'connected');
+  if (q.get('cid')) openConn(q.get('cid'), 'settings');
 }
 
 ROUTES.connectors = async () => {
@@ -113,13 +140,14 @@ ROUTES.connectors = async () => {
   CONN.list.forEach(c => (groups[c.category] ||= []).push(c));
   const rows = Object.entries(groups).map(([cat, items]) => `<div class="tblwrap"><div class="cap">${esc(CONN.categories[cat] || cat)}</div><table class="dt">
     ${items.map(c => `<tr class="click" data-id="${esc(c.id)}"><td><b>${esc(c.name)}</b><div class="sub2">${esc(c.label)}${c.backing ? ' &middot; ' + esc(c.backing) : ''}</div></td>
-      <td>${connStatus(c)}${connFlags(c)}</td><td class="sub2">Access: ${esc(c.access_mode)}<br>${c.exposed_tables} tables, ${c.exposed_columns} columns exposed</td></tr>`).join('')}</table></div>`).join('');
+      <td>${connStatus(c)}${connFlags(c)}</td><td class="sub2">${connSummary(c)}</td></tr>`).join('')}</table></div>`).join('');
   const planned = CONN.catalog.filter(c => c.status === 'planned');
   $('#page').innerHTML = head('Connectors', 'Agents can only reach what you connect here, and only the tables and columns you expose. Secrets are encrypted and never shown again.',
     '<button class="btn primary" id="addc">Add connector</button>') + (rows || '<div class="panel empty">No connectors yet.</div>') +
-    `<div class="panel"><h2>Planned</h2><p class="mut" style="margin:2px 0 10px">Not built yet. Wave 1 is next.</p><div class="btnrow">${planned.map(p => pill(`${p.label} (wave ${p.wave})`, 'gray')).join(' ')}</div></div>`;
+    `<div class="panel"><h2>Planned</h2><p class="mut" style="margin:2px 0 10px">Not built yet.</p><div class="btnrow">${planned.map(p => pill(`${p.label} (wave ${p.wave})`, 'gray')).join(' ')}</div></div>`;
   $('#addc').onclick = openAdd;
   $$('tr.click[data-id]').forEach(r => r.onclick = () => openConn(r.dataset.id, 'settings'));
+  oauthReturn();
 };
 
 function openAdd() {
@@ -169,7 +197,7 @@ function addForm(kind) {
   $('#c-save').onclick = (e) => busy(e.currentTarget, 'Creating…', async () => {
     try {
       const rec = await api('/api/admin/connectors', { method: 'POST', body: { kind, name: $('#c-name').value, values: collect(dr), access_mode: $('#c-mode')?.value || 'manual' } });
-      toast('Connector created. Test it, then choose what to expose.');
+      toast(rec.auth ? 'Connector created. Now choose Connect.' : 'Connector created. Test it, then choose what to expose.');
       await ROUTES.connectors(); openConn(rec.id, 'settings');
     } catch (x) { $('#c-err').textContent = x.message; }
   });
@@ -179,12 +207,47 @@ function openConn(id, tab) {
   const rec = CONN.list.find(c => c.id === id); if (!rec) return;
   CUR = { id, tab };
   const tabs = [['settings', 'Settings'], ['exposure', `Data exposed`], ['cloud', 'Cloud model']];
-  const dr = openDrawer(frame(rec.name, `${esc(rec.label)} &middot; ${connStatus(rec)}`, rec.builtin && rec.kind === 'granola' ? tabs.filter(t => t[0] !== 'exposure') : tabs, tab, '<p class="mut">Loading…</p>'));
+  const dr = openDrawer(frame(rec.name, `${esc(rec.label)} &middot; ${connStatus(rec)}`, rec.category === 'sql' ? tabs : tabs.filter(t => t[0] !== 'exposure'), tab, '<p class="mut">Loading…</p>'));
   $$('[data-tab]', dr).forEach(b => b.onclick = () => openConn(id, b.dataset.tab));
   const body = $('.d-bd', dr);
   if (tab === 'settings') connSettings(rec, body);
   else if (tab === 'exposure') connExposure(rec, body);
   else connCloud(rec, body);
+}
+
+/* Sign-in status, the vendor-side setup steps and the Connect button for an OAuth connector. */
+function oauthPanel(rec) {
+  if (!rec.auth) return '';
+  const o = rec.oauth, code = rec.auth === 'oauth_code';
+  const state = o.connected ? `<div class="noteok"><b>Connected</b> by ${esc(o.connected_by || 'an admin')}, ${esc(ago(o.connected_at))}. Tokens are encrypted and never shown.</div>`
+    : o.needs_reconnect ? '<div class="notebad">The vendor no longer accepts this sign-in. Reconnect.</div>'
+    : '<div class="note">Not connected yet. Save your settings, then choose Connect.</div>';
+  const steps = (rec.setup_help || []).map(s => s.includes('\n') ? `<pre>${esc(s.replace('{redirect_uri}', CONN.redirect || '<redirect URL>'))}</pre>` : `<p class="sub2">${esc(s)}</p>`).join('');
+  const redirect = !code ? '' : CONN.redirect
+    ? `<label class="fld">Redirect URL<input readonly value="${esc(CONN.redirect)}" onfocus="this.select()"></label>`
+    : `<div class="notewarn">${esc(CONN.redirectProblem)}</div>`;
+  return `${state}<details ${o.connected ? '' : 'open'}><summary><b>Setup steps</b></summary>${steps}</details>${redirect}
+    <div class="btnrow"><button class="btn ${o.connected ? '' : 'primary'}" id="c-connect">${o.connected || o.needs_reconnect ? 'Reconnect' : code ? `Connect with ${esc(rec.label)}` : 'Connect'}</button>
+      ${o.connected || o.needs_reconnect ? '<button class="btn danger" id="c-disconnect">Disconnect</button>' : ''}
+      ${rec.category !== 'sql' && o.connected && !rec.primary ? '<button class="btn" id="c-primary">Use for analysis</button>' : ''}</div>`;
+}
+
+function wireOauth(rec, body, refresh) {
+  if (!rec.auth) return;
+  $('#c-connect').onclick = (e) => busy(e.currentTarget, 'Connecting…', async () => {
+    try {
+      const r = await api(`/api/admin/connectors/${rec.id}/oauth/start`, { method: 'POST' });
+      if (r.url) { location.assign(r.url); return; }
+      toast(r.test.ok ? 'Connected' : r.test.detail, !r.test.ok); await refresh();
+    } catch (x) { $('#c-err').textContent = x.message; }
+  });
+  $('#c-disconnect') && armed($('#c-disconnect'), (b) => busy(b, 'Disconnecting…', async () => {
+    const r = await api(`/api/admin/connectors/${rec.id}/oauth/disconnect`, { method: 'POST' });
+    toast(r.message); await refresh();
+  }));
+  $('#c-primary') && ($('#c-primary').onclick = (e) => busy(e.currentTarget, 'Saving…', async () => {
+    await api(`/api/admin/connectors/${rec.id}/primary`, { method: 'POST' }); toast('Agents will use this source'); await refresh();
+  }));
 }
 
 function connSettings(rec, body) {
@@ -198,12 +261,14 @@ function connSettings(rec, body) {
     <div class="formerr" id="c-err"></div>
     <div class="btnrow">${rec.fields.length || modes.length > 1 ? '<button class="btn primary" id="c-save">Save changes</button>' : ''}<button class="btn" id="c-test">Test connection</button>
       <button class="btn" id="c-toggle">${rec.enabled ? 'Disable' : 'Enable'}</button>${rec.builtin ? '' : '<button class="btn danger" id="c-del">Delete</button>'}</div>
+    ${oauthPanel(rec)}
     <div id="c-result"></div>
     ${rec.last_test_at ? `<p class="sub2">Last test: ${esc(when(rec.last_test_at))}. ${esc(rec.last_test_detail || '')}</p>` : ''}
     ${rec.fields.some(f => f.secret && rec.secrets_set[f.name]) ? `<h3 class="mut" style="font-size:12px;text-transform:uppercase;letter-spacing:.5px">Secrets</h3>
       <div class="btnrow">${rec.fields.filter(f => f.secret && rec.secrets_set[f.name]).map(f => `<button class="btn sm" data-revoke="${esc(f.name)}">Revoke ${esc(f.label)}</button>`).join('')}</div>` : ''}
   </div>`;
   const refresh = async () => { await loadConnectors(); redrawList(); openConn(rec.id, 'settings'); };
+  wireOauth(rec, body, refresh);
   $('#c-save')?.addEventListener('click', (e) => busy(e.currentTarget, 'Saving…', async () => {
     try {
       await api(`/api/admin/connectors/${rec.id}`, { method: 'PATCH', body: { name: rec.builtin ? undefined : $('#c-name').value, values: collect(body, rec), access_mode: $('#c-mode')?.value } });
@@ -354,7 +419,7 @@ function accessTab(u, body, save) {
   const draw = () => {
     body.innerHTML = `<p class="mut" style="margin-top:0">These limits sit on top of the <b>${esc(u.role_label)}</b> role.</p>
       <div class="panel"><h2>Actions</h2>${[['run', 'Run analyses'], ['view', 'View reports'], ['export', 'Export reports']].map(([k, l]) => row('actions', k, l)).join('')}</div>
-      <div class="panel"><h2>Sources</h2>${[['sql', 'Query the warehouse'], ['calls', 'Search call notes']].map(([k, l]) => row('sources', k, l)).join('')}</div>
+      <div class="panel"><h2>Sources</h2>${SOURCE_LABELS.map(([k, l]) => row('sources', k, l)).join('')}</div>
       <div class="note">Table and column access is not set here. Your database admin controls it through the privileges of the credentials set under Connectors.</div>
       <div class="formerr" id="a-err"></div><div class="btnrow"><button class="btn primary" id="a-save">Save access</button><button class="btn" id="a-reset">Clear overrides</button></div>`;
     $$('.seg button', body).forEach(b => b.onclick = () => {
@@ -390,7 +455,7 @@ function identityTab(u, body, save) {
 function previewHtml(u, t) {
   const tag = (a) => a === 'show' ? '' : pill(a, a === 'deny' ? 'bad' : 'warn');
   return `<p class="mut" style="margin-top:0">Exactly what ${esc(u.name)}'s agent can reach right now. Roles, overrides, connector exposure and source grants are all applied.</p>
-    <div class="btnrow" style="margin-bottom:10px">${pill('Warehouse', t.sources.sql ? 'ok' : 'gray')} ${pill('Call notes', t.sources.calls ? 'ok' : 'gray')} ${pill('Run', t.actions.run ? 'ok' : 'gray')} ${pill('Export', t.actions.export ? 'ok' : 'gray')}</div>
+    <div class="btnrow" style="margin-bottom:10px">${pill('Warehouse', t.sources.sql ? 'ok' : 'gray')} ${pill('Call notes', t.sources.calls ? 'ok' : 'gray')} ${pill('Product analytics', t.sources.clickstream ? 'ok' : 'gray')} ${pill('Support tickets', t.sources.support ? 'ok' : 'gray')} ${pill('Survey feedback', t.sources.recordings ? 'ok' : 'gray')} ${pill('Run', t.actions.run ? 'ok' : 'gray')} ${pill('Export', t.actions.export ? 'ok' : 'gray')}</div>
     ${t.db_role ? `<p class="sub2">Database role: <span class="tag">${esc(t.db_role)}</span></p>` : ''}
     ${(t.notes || []).map(n => `<div class="notewarn">${esc(n)}</div>`).join('')}
     ${t.tables.length ? t.tables.map(x => `<div class="panel" style="padding:10px 14px"><div class="tblhead">${esc(x.table)}</div><table class="coltable">${x.columns.map(c => `<tr><td><span class="tag">${esc(c.name)}</span></td><td style="text-align:right">${tag(c.access) || '<span class="sub2">visible</span>'}</td></tr>`).join('')}</table></div>`).join('')

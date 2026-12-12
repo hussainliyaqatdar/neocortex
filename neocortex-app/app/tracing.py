@@ -104,6 +104,7 @@ def setup(span_exporter: Any = None) -> None:
         kwargs.update(public_key=settings.langfuse_public_key, secret_key=settings.langfuse_secret_key,
                       host=settings.langfuse_host)
     _client = Langfuse(**kwargs)
+    set_tracing_disabled(False)          # an earlier setup without keys may have switched it off
     OpenAIAgentsInstrumentor().instrument()
     log.info("Langfuse tracing on (%s, environment=%s, release=%s).", settings.langfuse_host,
              settings.environment, settings.release)
@@ -142,6 +143,16 @@ def annotate(name: str, *, decision: str | None = None, reason: str | None = Non
             span.set_attribute("langfuse.observation.status_message", redactor.text(reason or "denied by the gateway")[:300])
     except Exception:  # noqa: BLE001 - tracing must never break a run
         pass
+
+
+@contextlib.contextmanager
+def tool_span(name: str, input_: Any = None):
+    """A tool span for a gateway call made from inside code mode, so each call shows its own decision."""
+    if _client is None:
+        yield
+        return
+    with _client.start_as_current_observation(name=name, as_type="tool", input=input_):
+        yield
 
 
 class TraceHandle:

@@ -12,18 +12,18 @@ class HypothesisSpec(BaseModel):
     segments: list[str] = Field(description="Segments to split by, for example customer_type or device")
     time_window: str = Field(description="Time window to analyse")
     success_test: str = Field(description="What result would support the claim")
-    sources_needed: list[str] = Field(description="Subset of: usage, orders, tickets, calls")
+    sources_needed: list[str] = Field(description="Subset of: usage, orders, tickets, calls, feedback")
     ambiguities: list[str] = Field(default_factory=list, description="Open questions for the PM, if any")
 
 
 class Claim(BaseModel):
     text: str = Field(description="One sentence that states the fact")
     value: float | None = Field(default=None, description="The key number in the sentence, exactly as in the cited query")
-    query_id: str = Field(description="Q, C, or P id of the evidence")
+    query_id: str = Field(description="Id of the evidence (Q, C, P, U, T or V)")
 
 
 class EvidenceSection(BaseModel):
-    source: Literal["usage", "orders", "tickets", "calls", "computed"]
+    source: Literal["usage", "orders", "tickets", "calls", "feedback", "computed"]
     title: str
     claims: list[Claim]
 

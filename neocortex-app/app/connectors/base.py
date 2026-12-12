@@ -7,6 +7,8 @@ import socket
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
+from ..base_errors import ConnectorError
+
 
 @dataclass(frozen=True)
 class Field:
@@ -25,10 +27,6 @@ class Field:
                 "options": list(self.options), "help": self.help}
 
 
-class ConnectorError(RuntimeError):
-    """Message is safe to show to an admin."""
-
-
 class Connector(ABC):
     kind: str = ""
     label: str = ""
@@ -36,6 +34,8 @@ class Connector(ABC):
     backing: str = ""           # sql_driver, rest, mcp
     description: str = ""
     builtin: bool = False
+    auth: str = ""              # "", "oauth_code" (browser sign-in) or "oauth_client" (client credentials)
+    dialect: str = "postgres"   # SQL dialect, for the guard and the analyst
     fields: tuple[Field, ...] = ()
     capabilities: dict[str, bool] = {"rbac_introspection": False, "impersonation": False,
                                      "field_masking": False, "incremental_sync": False}
@@ -47,6 +47,15 @@ class Connector(ABC):
     @abstractmethod
     def test(self) -> dict:
         """Return {ok, detail, ms, warnings}. Must never include secrets."""
+
+    @classmethod
+    def clean(cls, config: dict) -> dict:
+        """Check and normalise non-secret settings before they are saved."""
+        return config
+
+    def setup_help(self) -> list[str]:
+        """Steps the admin takes in the vendor's product, shown beside the Connect button."""
+        return []
 
     # -- SQL category
     def schema(self) -> dict[str, list[dict]]:
@@ -91,7 +100,7 @@ class Connector(ABC):
     @classmethod
     def meta(cls) -> dict:
         return {"kind": cls.kind, "label": cls.label, "category": cls.category, "backing": cls.backing,
-                "description": cls.description, "capabilities": cls.capabilities, "builtin": cls.builtin,
+                "description": cls.description, "capabilities": cls.capabilities, "builtin": cls.builtin, "auth": cls.auth,
                 "fields": [f.public() for f in cls.fields], "status": "available"}
 
 

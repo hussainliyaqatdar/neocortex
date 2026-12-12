@@ -26,6 +26,10 @@ class DemoWarehouse(Connector):
     def schema(self):
         return db.reflect_schema()
 
+    @property
+    def dialect(self) -> str:
+        return settings.data_dialect
+
     def home_schema(self) -> str:
         return "public" if settings.data_dialect == "postgres" else "main"
 

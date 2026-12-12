@@ -98,7 +98,7 @@ def _plan(hypothesis: str) -> dict:
     }
 
 
-# ------------------------------------------------------------------ analyst
+# ------------------------------------------------------------------ lead analyst and specialists
 
 FUNNEL_SQL = ("SELECT event_name, COUNT(DISTINCT session_id) AS sessions FROM events "
               "GROUP BY event_name ORDER BY sessions DESC")
@@ -114,66 +114,68 @@ AOV_SQL = "SELECT AVG(total) AS avg_order_value, COUNT(*) AS orders FROM orders"
 TAGS_SQL = ("SELECT tag, COUNT(*) AS tickets, AVG(csat) AS avg_csat FROM support_tickets "
             "GROUP BY tag ORDER BY tickets DESC")
 
-SHIP_PY = '''import json
-f = data["funnel"]
-rows = data["bands"]
-aov = data["aov"]
-comp = f["order_completed"] / f["payment_started"]
-n = {}
-ab = {}
-for band, ctype, cnt, aband in rows:
-    n[band + "|" + ctype] = cnt
-    ab[band + "|" + ctype] = aband
-def rate(band, ctype):
-    k = band + "|" + ctype
-    return ab.get(k, 0) / n[k] if n.get(k) else 0.0
-ship = sum(n.values())
-tot_ab = sum(ab.values())
+# Code mode scripts: they read through the gateway, keep rows to themselves and print summaries.
+ORDERS_CODE = f'''cancel = query({CANCEL_SQL!r}, "Cancelled orders by reason")
+aov = query({AOV_SQL!r}, "Average order value")
+ship = [r[1] for r in cancel["rows"] if r[0] == "shipping_cost"]
+value = aov["rows"][0][0]
+save("aov", value)
+print(json.dumps({{"aov": round(value, 2), "aov_id": aov["query_id"],
+                  "shipping_cancellations": ship[0] if ship else None, "cancel_id": cancel["query_id"]}}))
+'''
+
+USAGE_CODE = f'''funnel = query({FUNNEL_SQL!r}, "Funnel: distinct sessions at each step")
+f = dict((r[0], r[1]) for r in funnel["rows"])
+save("funnel", f)
+out = {{"funnel_id": funnel["query_id"], "checkout_started_sessions": f.get("checkout_started"),
+       "shipping_step_abandon_pct": round(100 * (1 - f["payment_started"] / f["shipping_cost_shown"]), 1)}}
+SHIPPING
+print(json.dumps(out))
+'''
+
+BANDS_CODE = f'''bands = query({BANDS_SQL!r}, "Abandonment after the shipping step by fee band and customer type")["rows"]
+save("bands", bands)
+n = dict((b + "|" + c, cnt) for b, c, cnt, a in bands)
+ab = dict((b + "|" + c, a) for b, c, cnt, a in bands)
 high_n = sum(v for k, v in n.items() if k.startswith("high|"))
 high_ab = sum(v for k, v in ab.items() if k.startswith("high|"))
+out.update({{"overall_abandon_pct": round(100 * sum(ab.values()) / sum(n.values()), 1), "high_fee_sessions": high_n,
+            "high_fee_abandon_pct": round(100 * high_ab / high_n, 1),
+            "new_high_fee_abandon_pct": round(100 * ab["high|new"] / n["high|new"], 1),
+            "new_low_fee_abandon_pct": round(100 * ab["low|new"] / n["low|new"], 1)}})'''
+
+TAGS_CODE = f'''res = query({TAGS_SQL!r}, "Support tickets by tag")
+total = sum(r[1] for r in res["rows"])
+count = dict((r[0], r[1]) for r in res["rows"])
+coupon = count.get("coupon_code_issue", 0)
+print(json.dumps({{"tags_id": res["query_id"], "shipping_tickets": count.get("shipping_cost_surprise"),
+                  "coupon_tickets": coupon, "coupon_ticket_share_pct": round(100 * coupon / total, 1) if total else 0.0}}))
+'''
+
+SIZE_PY = '''import json
+f = data["saved"]["funnel"]
+rows = data["saved"]["bands"]
+aov = data["saved"]["aov"]
+comp = f["order_completed"] / f["payment_started"]
+n = dict((b + "|" + c, cnt) for b, c, cnt, a in rows)
+ab = dict((b + "|" + c, a) for b, c, cnt, a in rows)
+def rate(k):
+    return ab.get(k, 0) / n[k] if n.get(k) else 0.0
 lost = 0.0
 for ctype in ("new", "returning"):
     k = "high|" + ctype
     if n.get(k):
-        lost += n[k] * max(0.0, rate("high", ctype) - rate("low", ctype)) * comp
-out = {
-    "shipping_sessions": ship,
-    "overall_abandon_pct": round(100 * tot_ab / ship, 1),
-    "high_fee_sessions": high_n,
-    "high_fee_abandon_pct": round(100 * high_ab / high_n, 1),
-    "new_high_fee_abandon_pct": round(100 * rate("high", "new"), 1),
-    "new_low_fee_abandon_pct": round(100 * rate("low", "new"), 1),
-    "returning_high_fee_abandon_pct": round(100 * rate("high", "returning"), 1),
-    "returning_low_fee_abandon_pct": round(100 * rate("low", "returning"), 1),
+        lost += n[k] * max(0.0, rate(k) - rate("low|" + ctype)) * comp
+print(json.dumps({
     "order_completion_pct": round(100 * comp, 1),
-    "lost_orders_low": round(lost * 0.6),
-    "lost_orders_base": round(lost),
-    "lost_orders_high": round(lost * 1.25),
-    "aov": round(aov, 2),
-    "revenue_low": round(lost * 0.6 * aov),
-    "revenue_base": round(lost * aov),
-    "revenue_high": round(lost * 1.25 * aov),
-}
-print(json.dumps(out))
-'''
-
-COUPON_PY = '''import json
-f = data["funnel"]
-tags = data["tags"]
-total = sum(t[1] for t in tags)
-coupon = sum(t[1] for t in tags if t[0] == "coupon_code_issue")
-out = {
-    "coupon_tickets": coupon,
-    "coupon_ticket_share_pct": round(100 * coupon / total, 1) if total else 0.0,
-    "shipping_step_abandon_pct": round(100 * (1 - f["payment_started"] / f["shipping_cost_shown"]), 1),
-    "checkout_started_sessions": f["checkout_started"],
-}
-print(json.dumps(out))
+    "lost_orders_low": round(lost * 0.6), "lost_orders_base": round(lost), "lost_orders_high": round(lost * 1.25),
+    "revenue_low": round(lost * 0.6 * aov), "revenue_base": round(lost * aov), "revenue_high": round(lost * 1.25 * aov),
+}))
 '''
 
 
 def _ok(res: dict) -> bool:
-    return isinstance(res, dict) and "error" not in res
+    return isinstance(res, dict) and not res.get("error") and res.get("ok") is not False
 
 
 def _py_out(res: dict) -> dict:
@@ -183,90 +185,110 @@ def _py_out(res: dict) -> dict:
         return {}
 
 
-def _analyst_step(theme: str, hist: list[tuple[str, dict, dict]]):
-    i = len(hist)
-    r = lambda k: hist[k][2]  # noqa: E731
-    if i == 0:
+def _finding(source: str, statement: str, value, query_id: str) -> dict:
+    return {"id": "F", "source": source, "statement": statement, "value": value, "query_id": query_id}
+
+
+def _submit(findings: list[dict]):
+    return ("tool", "submit_findings", {"findings": findings})
+
+
+def _lead(theme, hist, tools, task):
+    order = ["transactions_specialist", "usage_specialist", "support_specialist", "calls_specialist", "sizing_agent"]
+    if theme != "shipping":
+        order = ["usage_specialist", "support_specialist", "calls_specialist"]
+    queue = [t for t in order if t in tools]
+    if len(hist) < len(queue):
+        return ("tool", queue[len(hist)], {"task": "Find the evidence for and against the hypothesis."})
+    return ("final", "The evidence is in.")
+
+
+def _transactions(theme, hist, tools, task):
+    if not hist:
         return ("tool", "get_schema", {})
-    if i == 1:
-        return ("tool", "run_sql", {"query": FUNNEL_SQL, "purpose": "Funnel: distinct sessions at each step"})
-    funnel = {row[0]: row[1] for row in (r(1).get("rows") or [])} if _ok(r(1)) else {}
+    if len(hist) == 1:
+        return ("tool", "run_code", {"code": ORDERS_CODE})
+    if len(hist) == 2:
+        p = _py_out(hist[1][2])
+        found = []
+        if "aov" in p:
+            found.append(_finding("orders", f"Average order value is {p['aov']} USD.", p["aov"], p["aov_id"]))
+        if p.get("shipping_cancellations") is not None:
+            found.append(_finding("orders", f"{p['shipping_cancellations']} cancelled orders cite shipping cost as the reason.",
+                                  p["shipping_cancellations"], p["cancel_id"]))
+        return _submit(found) if found else ("final", "No order data is available.")
+    return ("final", "Order evidence submitted.")
 
-    if theme == "shipping":
-        steps = {
-            2: ("run_sql", {"query": BANDS_SQL, "purpose": "Abandonment after the shipping step by fee band and customer type"}),
-            3: ("run_sql", {"query": CANCEL_SQL, "purpose": "Cancelled orders by reason"}),
-            4: ("run_sql", {"query": AOV_SQL, "purpose": "Average order value"}),
-            5: ("run_sql", {"query": TAGS_SQL, "purpose": "Support tickets by tag"}),
-            6: ("search_call_notes", {"keywords": ["shipping", "hidden", "last step"], "limit": 5}),
-        }
-        if i in steps:
-            return ("tool", *steps[i])
-        if i == 7:
-            bands = r(2).get("rows") or []
-            aov = (r(4).get("rows") or [[0]])[0][0]
-            return ("tool", "run_python", {"code": SHIP_PY, "inputs_json": json.dumps(
-                {"funnel": funnel, "bands": bands, "aov": aov})})
-        if i == 8:
-            p = _py_out(r(7))
-            pid = r(7).get("python_id", "P1")
-            f = []
-            f.append({"id": "F1", "source": "usage", "statement": f"{p.get('overall_abandon_pct')}% of sessions that saw the shipping cost did not continue to payment.",
-                      "value": p.get("overall_abandon_pct"), "query_id": pid})
-            f.append({"id": "F2", "source": "usage", "statement": f"New customers facing a high fee abandon at {p.get('new_high_fee_abandon_pct')}%, versus {p.get('new_low_fee_abandon_pct')}% with a low fee.",
-                      "value": p.get("new_high_fee_abandon_pct"), "query_id": pid})
-            f.append({"id": "F3", "source": "usage", "statement": f"{p.get('high_fee_sessions')} sessions saw a high shipping fee (7.00 USD or more).",
-                      "value": p.get("high_fee_sessions"), "query_id": pid})
-            if _ok(r(4)):
-                f.append({"id": "F4", "source": "orders", "statement": f"Average order value is {round((r(4)['rows'][0][0]), 2)} USD.",
-                          "value": round(r(4)["rows"][0][0], 2), "query_id": r(4).get("query_id", "Q4")})
-            if _ok(r(3)):
-                n_ship = next((row[1] for row in r(3)["rows"] if row[0] == "shipping_cost"), None)
-                if n_ship is not None:
-                    f.append({"id": "F5", "source": "orders", "statement": f"{n_ship} cancelled orders cite shipping cost as the reason.",
-                              "value": n_ship, "query_id": r(3).get("query_id", "Q3")})
-            if _ok(r(5)):
-                n_t = next((row[1] for row in r(5)["rows"] if row[0] == "shipping_cost_surprise"), None)
-                if n_t is not None:
-                    f.append({"id": "F6", "source": "tickets", "statement": f"{n_t} support tickets are tagged shipping_cost_surprise.",
-                              "value": n_t, "query_id": r(5).get("query_id", "Q5")})
-            if _ok(r(6)):
-                f.append({"id": "F7", "source": "calls", "statement": f"{r(6)['notes_matched']} of {r(6)['notes_scanned']} call notes mention a surprise or hidden shipping cost.",
-                          "value": r(6)["notes_matched"], "query_id": r(6).get("call_id", "C1")})
-            f.append({"id": "F8", "source": "computed", "statement": f"Estimated lost orders over the period: about {p.get('lost_orders_base')}.",
-                      "value": p.get("lost_orders_base"), "query_id": pid})
-            f.append({"id": "F9", "source": "computed", "statement": f"Estimated revenue at stake: about {p.get('revenue_base')} USD.",
-                      "value": p.get("revenue_base"), "query_id": pid})
-            return ("tool", "submit_findings", {"findings": f})
-        return ("final", "Findings submitted.")
 
-    # coupon and generic share a flow
-    kw = ["coupon", "discount code", "promo"] if theme == "coupon" else ["checkout"]
-    steps = {
-        2: ("run_sql", {"query": TAGS_SQL, "purpose": "Support tickets by tag"}),
-        3: ("search_call_notes", {"keywords": kw, "limit": 5}),
-    }
-    if i in steps:
-        return ("tool", *steps[i])
-    if i == 4:
-        tags = (r(2).get("rows") or []) if _ok(r(2)) else []
-        return ("tool", "run_python", {"code": COUPON_PY, "inputs_json": json.dumps({"funnel": funnel, "tags": tags})})
-    if i == 5:
-        p = _py_out(r(4))
-        pid = r(4).get("python_id", "P1")
-        f = []
-        if _ok(r(2)):
-            f.append({"id": "F1", "source": "tickets", "statement": f"{p.get('coupon_tickets')} tickets are about coupon codes ({p.get('coupon_ticket_share_pct')}% of all tickets).",
-                      "value": p.get("coupon_tickets"), "query_id": pid})
-        if _ok(r(3)):
-            f.append({"id": "F2", "source": "calls", "statement": f"{r(3)['notes_matched']} of {r(3)['notes_scanned']} call notes match these keywords.",
-                      "value": r(3)["notes_matched"], "query_id": r(3).get("call_id", "C1")})
-        f.append({"id": "F3", "source": "usage", "statement": f"{p.get('shipping_step_abandon_pct')}% of sessions that reach the shipping step do not continue to payment.",
-                  "value": p.get("shipping_step_abandon_pct"), "query_id": pid})
-        f.append({"id": "F4", "source": "usage", "statement": "The clickstream has no coupon event, so coupon friction cannot be linked to abandonment.",
-                  "value": None, "query_id": r(1).get("query_id", "Q1")})
-        return ("tool", "submit_findings", {"findings": f})
-    return ("final", "Findings submitted.")
+def _usage(theme, hist, tools, task):
+    if not hist:
+        return ("tool", "get_schema", {})
+    if len(hist) == 1:
+        return ("tool", "run_code", {"code": USAGE_CODE.replace("SHIPPING\n", (BANDS_CODE + "\n") if theme == "shipping" else "")})
+    if len(hist) == 2:
+        res = hist[1][2]
+        p, pid = _py_out(res), res.get("python_id", "P1")
+        if not p:
+            return ("final", "No clickstream data is available.")
+        if theme == "shipping":
+            return _submit([
+                _finding("usage", f"{p['overall_abandon_pct']}% of sessions that saw the shipping cost did not continue to payment.",
+                         p["overall_abandon_pct"], pid),
+                _finding("usage", f"New customers facing a high fee abandon at {p['new_high_fee_abandon_pct']}%, versus {p['new_low_fee_abandon_pct']}% with a low fee.",
+                         p["new_high_fee_abandon_pct"], pid),
+                _finding("usage", f"{p['high_fee_sessions']} sessions saw a high shipping fee (7.00 USD or more).",
+                         p["high_fee_sessions"], pid)])
+        return _submit([
+            _finding("usage", f"{p['shipping_step_abandon_pct']}% of sessions that reach the shipping step do not continue to payment.",
+                     p["shipping_step_abandon_pct"], pid),
+            _finding("usage", "The clickstream has no coupon event, so coupon friction cannot be linked to abandonment.",
+                     None, p["funnel_id"])])
+    return ("final", "Usage evidence submitted.")
+
+
+def _support(theme, hist, tools, task):
+    if not hist:
+        return ("tool", "get_schema", {}) if "get_schema" in tools else ("final", "No ticket table is available.")
+    if len(hist) == 1:
+        return ("tool", "run_code", {"code": TAGS_CODE})
+    if len(hist) == 2:
+        p = _py_out(hist[1][2])
+        if theme == "shipping" and p.get("shipping_tickets") is not None:
+            return _submit([_finding("tickets", f"{p['shipping_tickets']} support tickets are tagged shipping_cost_surprise.",
+                                     p["shipping_tickets"], p["tags_id"])])
+        if theme != "shipping" and "coupon_tickets" in p:
+            return _submit([_finding("tickets", f"{p['coupon_tickets']} tickets are about coupon codes ({p['coupon_ticket_share_pct']}% of all tickets).",
+                                     p["coupon_tickets"], p["tags_id"])])
+        return ("final", "No ticket data is available.")
+    return ("final", "Support evidence submitted.")
+
+
+def _calls(theme, hist, tools, task):
+    if not hist:
+        kw = {"shipping": ["shipping", "hidden", "last step"], "coupon": ["coupon", "discount code", "promo"],
+              "generic": ["checkout"]}[theme]
+        return ("tool", "search_call_notes", {"keywords": kw, "limit": 5})
+    if len(hist) == 1 and _ok(hist[0][2]):
+        r = hist[0][2]
+        what = "a surprise or hidden shipping cost" if theme == "shipping" else "these keywords"
+        return _submit([_finding("calls", f"{r['notes_matched']} of {r['notes_scanned']} call notes mention {what}.",
+                                 r["notes_matched"], r.get("call_id", "C1"))])
+    return ("final", "Call evidence submitted.")
+
+
+def _sizing(theme, hist, tools, task):
+    if not hist:
+        return ("tool", "run_python", {"code": SIZE_PY, "inputs_json": "{}"})
+    if len(hist) == 1 and _ok(hist[0][2]):
+        p, pid = _py_out(hist[0][2]), hist[0][2].get("python_id", "P1")
+        return _submit([
+            _finding("computed", f"Estimated lost orders over the period: about {p['lost_orders_base']}.", p["lost_orders_base"], pid),
+            _finding("computed", f"Estimated revenue at stake: about {p['revenue_base']} USD.", p["revenue_base"], pid)])
+    return ("final", "The data does not support a size estimate.")
+
+
+STEPS = {"[[LEAD]]": _lead, "[[TRANSACTIONS]]": _transactions, "[[USAGE]]": _usage, "[[SUPPORT]]": _support,
+         "[[CALLS]]": _calls, "[[SIZING]]": _sizing}
 
 
 # ------------------------------------------------------------------ writer
@@ -284,15 +306,18 @@ def _write_report(payload: dict) -> dict:
     for res in results:
         if res.get("kind") == "python" and res.get("rows"):
             try:
-                py = json.loads(res["rows"][0][0].strip().splitlines()[-1])
-                py["_id"] = res["id"]
-            except (json.JSONDecodeError, IndexError, KeyError):
+                out = json.loads(res["rows"][0][0].strip().splitlines()[-1])
+                if "lost_orders_base" in out:          # the sizing computation, not a specialist's summary
+                    py = {**out, "_id": res["id"]}
+            except (json.JSONDecodeError, IndexError, KeyError, TypeError):
                 pass
     missing_src = [s for s in ("tickets", "calls") if not any(f["source"] == s for f in findings.values())]
     source_gaps = [g for g in gaps if not g.startswith(("Restricted columns", "Masked columns"))]
 
-    def section(source, title, ids):
-        cl = [_claim(findings[i]) for i in ids if i in findings]
+    have = {f["source"] for f in findings.values()}
+
+    def section(source, title):
+        cl = [_claim(f) for f in findings.values() if f["source"] == source]
         return {"source": source, "title": title, "claims": cl} if cl else None
 
     if theme == "shipping" and py:
@@ -301,11 +326,11 @@ def _write_report(payload: dict) -> dict:
                   [f"Missing evidence from: {', '.join(missing_src)}."]
         reasons.append("Sizing assumes high-fee sessions would continue at the low-fee rate for the same customer type.")
         evidence = [e for e in (
-            section("usage", "Clickstream funnel", ["F1", "F2", "F3"]),
-            section("orders", "Orders", ["F4", "F5"]),
-            section("tickets", "Support tickets", ["F6"]),
-            section("calls", "Sales and CS calls", ["F7"]),
-            section("computed", "Computed sizing inputs", ["F8", "F9"])) if e]
+            section("usage", "Clickstream funnel"),
+            section("orders", "Orders"),
+            section("tickets", "Support tickets"),
+            section("calls", "Sales and CS calls"),
+            section("computed", "Computed sizing inputs")) if e]
         sz = {
             "can_size": True, "reason": "Excess abandonment in high-fee sessions, scaled to orders and revenue.",
             "unit_orders": {"low": py["lost_orders_low"], "base": py["lost_orders_base"], "high": py["lost_orders_high"]},
@@ -323,11 +348,11 @@ def _write_report(payload: dict) -> dict:
                 {"text": "Revenue at stake, high case (USD)", "value": py["revenue_high"], "query_id": py["_id"]}],
         }
         tri = [{"source": "Clickstream", "signal": "Abandonment jumps for high-fee sessions, most for new customers.", "stance": "supports"},
-               {"source": "Orders", "signal": "Cancelled orders cite shipping cost.", "stance": "partly supports" if "F5" in findings else "silent"},
-               {"source": "Support tickets", "signal": "Shipping-cost-surprise tickets are a visible share of volume." if "F6" in findings else "No access or no data.",
-                "stance": "supports" if "F6" in findings else "silent"},
-               {"source": "Calls", "signal": "Customers describe a last-step surprise." if "F7" in findings else "No access or no data.",
-                "stance": "supports" if "F7" in findings else "silent"}]
+               {"source": "Orders", "signal": "Cancelled orders cite shipping cost.", "stance": "partly supports" if any("cite shipping cost" in f["statement"] for f in findings.values()) else "silent"},
+               {"source": "Support tickets", "signal": "Shipping-cost-surprise tickets are a visible share of volume." if "tickets" in have else "No access or no data.",
+                "stance": "supports" if "tickets" in have else "silent"},
+               {"source": "Calls", "signal": "Customers describe a last-step surprise." if "calls" in have else "No access or no data.",
+                "stance": "supports" if "calls" in have else "silent"}]
         recs = [
             {"title": "Show an estimated shipping cost on the product and cart pages",
              "impact": "Targets the high-fee segment, led by first-time customers in CA, DE, and AU.",
@@ -356,8 +381,8 @@ def _write_report(payload: dict) -> dict:
                            if theme == "coupon" else
                            "The scripted demo model only knows the shipping-cost and coupon-code hypotheses. Use a Gemini key for open questions.")
     evidence = [e for e in (
-        section("tickets", "Support tickets", ["F1"]), section("calls", "Sales and CS calls", ["F2"]),
-        section("usage", "Clickstream funnel", ["F3", "F4"])) if e]
+        section("tickets", "Support tickets"), section("calls", "Sales and CS calls"),
+        section("usage", "Clickstream funnel")) if e]
     return {
         "verdict": "Inconclusive", "confidence": "Low",
         "confidence_reasons": [inconclusive_reason],
@@ -367,8 +392,8 @@ def _write_report(payload: dict) -> dict:
         "hypothesis_as_understood": payload.get("spec", {}).get("claim", payload.get("hypothesis", "")),
         "sizing": {"can_size": False, "reason": inconclusive_reason, "formula": "", "assumptions": [], "claims": []},
         "evidence": evidence,
-        "triangulation": [{"source": "Support tickets", "signal": "Coupon tickets exist.", "stance": "partly supports" if "F1" in findings else "silent"},
-                          {"source": "Calls", "signal": "Some calls mention coupon friction.", "stance": "partly supports" if "F2" in findings else "silent"},
+        "triangulation": [{"source": "Support tickets", "signal": "Coupon tickets exist.", "stance": "partly supports" if "tickets" in have else "silent"},
+                          {"source": "Calls", "signal": "Some calls mention coupon friction.", "stance": "partly supports" if "calls" in have else "silent"},
                           {"source": "Clickstream", "signal": "No coupon step is tracked.", "stance": "silent"}],
         "recommendations": [{"title": "Add coupon_applied and coupon_failed events", "impact": "Makes the hypothesis testable.",
                              "effort": "Estimate: under 1 sprint.", "risks": "Low.",
@@ -396,11 +421,12 @@ async def chat(request: Request):
         except json.JSONDecodeError:
             payload = {"hypothesis": first_user}
         return _completion(json.dumps(_write_report(payload)), messages=messages)
-    if "[[ANALYST]]" in system:
-        hyp = first_user.split("\n\n")[0].replace("Hypothesis:", "").strip()
-        hist = _tool_history(messages)
-        kind = _analyst_step(_theme(hyp), hist)
-        if kind[0] == "tool":
-            return _completion(calls=[(kind[1], kind[2])], messages=messages)
-        return _completion(kind[1], messages=messages)
+    tools = [t.get("function", {}).get("name") for t in body.get("tools") or []]
+    for marker, step in STEPS.items():
+        if marker in system:
+            hyp = first_user.split("Hypothesis:", 1)[-1].split("\n\n")[0].strip()
+            kind = step(_theme(hyp), _tool_history(messages), tools, first_user)
+            if kind[0] == "tool":
+                return _completion(calls=[(kind[1], kind[2])], messages=messages)
+            return _completion(kind[1], messages=messages)
     return _completion("OK", messages=messages)

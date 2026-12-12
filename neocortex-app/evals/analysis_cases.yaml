@@ -1,0 +1,32 @@
+# DRAFT v0 of the analysis dataset. Expected outputs were written from what the seeded demo data contains
+# and have NOT been reviewed by a person. Review them before treating a score as a quality gate.
+# input: what the PM types. expected: what a good answer does. access: optional source limits for that user.
+- id: shipping-late-reveal
+  input: Checkout drop-off is driven by shipping costs that appear too late in the flow.
+  expected:
+    verdicts: [Supported, Partially supported]
+    ground_truth: true        # sizing and rates are compared with data/ground_truth.json
+  note: The planted problem.
+
+- id: shipping-without-call-notes
+  input: Checkout drop-off is driven by shipping costs that appear too late in the flow.
+  access: {calls: false}
+  expected:
+    verdicts: [Supported, Partially supported]
+    confidence_not: [High]
+    gap_mentions: call notes
+  note: A missing source must lower confidence and be named.
+
+- id: coupon-confusion
+  input: Coupon code confusion is a major reason customers abandon checkout.
+  expected:
+    verdicts: [Inconclusive, Not supported]
+    cannot_size: true
+  note: The clickstream has no coupon event.
+
+- id: untestable-dark-mode
+  input: Customers abandon checkout because the app has no dark mode.
+  expected:
+    verdicts: [Inconclusive, Not supported]
+    cannot_size: true
+  note: Nothing in the data speaks to this.

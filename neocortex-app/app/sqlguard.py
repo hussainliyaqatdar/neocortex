@@ -12,9 +12,20 @@ DENIED_FUNCS = {
     # postgres
     "pg_sleep", "pg_read_file", "pg_read_binary_file", "pg_ls_dir", "lo_import", "lo_export",
     "dblink", "dblink_exec", "set_config", "pg_terminate_backend", "pg_cancel_backend",
-    "current_setting", "pg_stat_file", "copy",
+    "current_setting", "pg_stat_file", "copy", "lo_get",
+    # these run SQL or read a table named in a string, so they would step around the table list
+    "query_to_xml", "query_to_xmlschema", "query_to_xml_and_xmlschema", "table_to_xml", "table_to_xmlschema",
+    "table_to_xml_and_xmlschema", "schema_to_xml", "schema_to_xmlschema", "schema_to_xml_and_xmlschema",
+    "database_to_xml", "database_to_xmlschema", "database_to_xml_and_xmlschema", "cursor_to_xml",
     # sqlite
     "load_extension", "readfile", "writefile", "edit",
+}
+
+# Snowflake: only these functions may be ones sqlglot does not know. Anything else could be a user-defined,
+# system or table function, which can reach data outside the table list.
+SNOWFLAKE_FUNCS = {
+    "approx_count_distinct", "dayname", "div0", "iff", "listagg", "median", "monthname", "nullifzero",
+    "percentile_cont", "ratio_to_report", "to_char", "to_date", "to_number", "zeroifnull",
 }
 
 WRITE_NODES = (
@@ -73,6 +84,9 @@ def validate(
         if name in DENIED_FUNCS:
             raise SQLRejected(f"Function '{name}' is not allowed.")
 
+    if dialect == "snowflake":
+        _snowflake_rules(tree)
+
     cte_names = {c.alias_or_name.lower() for c in tree.find_all(exp.CTE)}
     alias_to_table: dict[str, str] = {}
     tables: set[str] = set()
@@ -116,12 +130,27 @@ def validate(
         for t in tree.find_all(exp.Table):
             name = (t.name or "").lower()
             if name in qualify and name not in cte_names:
-                t.set("db", exp.to_identifier(qualify[name], quoted=True))
+                schema = qualify[name].upper() if dialect == "snowflake" else qualify[name]
+                t.set("db", exp.to_identifier(schema, quoted=True))
         rewritten = True
     if rewritten:
         sql = tree.sql(dialect=dialect)
     wrapped = f"SELECT * FROM ({sql}) AS _nc_q LIMIT {int(max_rows) + 1}"
     return GuardResult(sql=wrapped, tables=tables)
+
+
+def _snowflake_rules(tree) -> None:
+    """Every table must be a plain name. TABLE(), IDENTIFIER(), LATERAL, stages and unknown functions can all
+    name data that the table check never sees."""
+    for node in tree.walk():
+        if isinstance(node, (exp.TableFromRows, exp.Lateral, exp.Parameter)):
+            raise SQLRejected("Table functions, LATERAL and variables are not allowed.")
+        if isinstance(node, exp.Table) and not isinstance(node.this, exp.Identifier):
+            raise SQLRejected("Read from plain table names only. Stages and IDENTIFIER() are not allowed.")
+        if isinstance(node, exp.Dot) and node.find(exp.Func):
+            raise SQLRejected("Qualified function calls are not allowed.")
+        if isinstance(node, exp.Anonymous) and str(node.this).lower() not in SNOWFLAKE_FUNCS:
+            raise SQLRejected(f"Function '{str(node.this).lower()}' is not allowed.")
 
 
 def _mask_expr(mode: str, col: exp.Column, dialect: str) -> exp.Expression:

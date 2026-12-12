@@ -91,10 +91,16 @@ class Settings:
     cookie_secure: bool = field(default_factory=lambda: os.getenv("COOKIE_SECURE", "").lower() in ("1", "true", "yes")
                                 or bool(os.getenv("RENDER")))
 
+    # Where vendors send the browser back after OAuth sign-in. Render sets RENDER_EXTERNAL_URL itself.
+    public_base_url: str = field(default_factory=lambda: (
+        os.getenv("PUBLIC_BASE_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").strip().rstrip("/"))
+
     # --- safety rails for a public deployment ---
     max_runs_per_day: int = field(default_factory=lambda: _int("MAX_RUNS_PER_DAY", 30))
     max_turns: int = field(default_factory=lambda: _int("MAX_TURNS", 24))
-    max_tool_calls: int = field(default_factory=lambda: _int("MAX_TOOL_CALLS", 30))
+    max_tool_calls: int = field(default_factory=lambda: _int("MAX_TOOL_CALLS", 60))
+    specialist_max_turns: int = field(default_factory=lambda: _int("SPECIALIST_MAX_TURNS", 10))
+    run_timeout_s: int = field(default_factory=lambda: _int("RUN_TIMEOUT_S", 600))  # one whole analysis
     sql_max_rows: int = field(default_factory=lambda: _int("SQL_MAX_ROWS", 200))
     sql_timeout_s: int = field(default_factory=lambda: _int("SQL_TIMEOUT_S", 10))
 

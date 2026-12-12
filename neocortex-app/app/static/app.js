@@ -4,8 +4,9 @@ const RUNS = {};            // run id -> latest data from the API
 const TURNS = [];           // turns shown in the thread
 let drawer = { run: null, tab: 'report' };
 
-const PHASE = { Planner: 'Planning the test', Analyst: 'Gathering evidence', Writer: 'Writing the report' };
-const KIND = { sql: 'SQL', calls: 'Calls', python: 'Python' };
+const PHASE = { Planner: 'Planning the test', 'Lead analyst': 'Choosing specialists', Transactions: 'Looking at orders', Usage: 'Looking at product usage',
+  'Support and feedback': 'Reading tickets and feedback', Calls: 'Searching call notes', Sizing: 'Sizing the opportunity', Writer: 'Writing the report' };
+const KIND = { sql: 'SQL', calls: 'Calls', python: 'Python', usage: 'Analytics', tickets: 'Tickets', feedback: 'Surveys' };
 const VKIND = { Supported: 'ok', 'Partially supported': 'info', 'Not supported': 'bad', Inconclusive: 'warn' };
 const CKIND = { High: 'ok', Medium: 'info', Low: 'warn' };
 const dotClass = (r) => r.status === 'running' || r.status === 'queued' ? 'running' : r.status === 'failed' ? 'failed' : (r.verdict || '').split(' ')[0];
@@ -16,7 +17,8 @@ const dotClass = (r) => r.status === 'running' || r.status === 'queued' ? 'runni
   ME = await api('/api/me');
   wireSidebar();
   const canRun = CFG.user.permissions.includes('run_analysis') && ME.actions.run;
-  const src = [['Warehouse', ME.sources.warehouse], ['Tickets', ME.sources.tickets], ['Calls (Granola)', ME.sources.calls]];
+  const src = [['Warehouse', ME.sources.warehouse], ['Tickets', ME.sources.tickets], ['Calls (Granola)', ME.sources.calls],
+    ...[['Product analytics', ME.sources.clickstream], ['Surveys (Hotjar)', ME.sources.recordings]].filter(x => x[1])];
   $('#crow').innerHTML = src.map(([n, on]) => `<span class="chip ${on ? '' : 'off'}" title="${on ? 'Available to you' : 'Not available to you'}"><i></i>${esc(n)}</span>`).join('') +
     `<button class="send" id="send" aria-label="Run analysis">&#8593;</button>`;
   if (!canRun) {
@@ -144,7 +146,7 @@ function addEvents(t, evs) {
     else if (e.type === 'spec') li(t, '', '&#10003;', `<span class="l">Structured the hypothesis. Sources: ${esc((e.spec.sources_needed || []).join(', '))}</span>`);
     else if (e.type === 'tool' && e.status === 'running') {
       t.byId[e.id] = li(t, '', '<span class="spin" style="width:10px;height:10px;display:inline-block"></span>', `<span class="tagid">${esc(e.id)}</span><span class="l">${esc(e.label || e.name)}</span>`, e.id);
-      const k = e.name === 'run_sql' ? 'sql' : e.name === 'search_call_notes' ? 'calls' : 'python'; t.sizes[k]++;
+      const k = { run_sql: 'sql', search_call_notes: 'calls', run_python: 'python', run_code: 'python' }[e.name]; if (k) t.sizes[k]++;
     } else if (e.type === 'tool' && e.status === 'done') {
       const x = t.byId[e.id];
       if (x) { x.querySelector('.ic').innerHTML = '<span class="check">&#10003;</span>'; x.insertAdjacentHTML('beforeend', `<span class="m">${e.rows != null ? e.rows + ' rows' : ''}${e.ms ? ', ' + e.ms + ' ms' : ''}</span>`); }
@@ -163,7 +165,7 @@ function finish(t, d) {
   act.classList.remove('open');
   const secs = d.elapsed_s != null ? ` in ${d.elapsed_s}s` : '';
   act.querySelector('.act-h').innerHTML = `<span class="${d.status === 'done' ? 'check' : ''}" style="${d.status === 'failed' ? 'color:var(--bad)' : ''}">${d.status === 'done' ? '&#10003;' : '&#10007;'}</span>
-    <span class="at">${d.status === 'done' ? 'Analysed' : 'Stopped'}${secs} &middot; ${t.steps} steps${t.sizes.sql ? `, ${t.sizes.sql} queries` : ''}${t.sizes.calls ? `, ${t.sizes.calls} call search` : ''}${t.sizes.python ? `, ${t.sizes.python} computation` : ''}</span><span class="chev">&#9656;</span>`;
+    <span class="at">${d.status === 'done' ? 'Analysed' : 'Stopped'}${secs} &middot; ${t.steps} steps${t.sizes.sql ? `, ${t.sizes.sql} queries` : ''}${t.sizes.calls ? `, ${t.sizes.calls} call search` : ''}${t.sizes.python ? `, ${t.sizes.python} computation${t.sizes.python > 1 ? 's' : ''}` : ''}</span><span class="chev">&#9656;</span>`;
   const ans = t.el.querySelector('.ans');
   if (d.status === 'failed') {
     ans.innerHTML = `<div class="errbox"><b>The analysis did not finish.</b><br>${esc(d.error || 'Unknown error')}</div><button class="btn" data-retry>Try again</button> <button class="btn" data-trail>View audit trail</button>`;
@@ -231,8 +233,8 @@ function reportTab(d) {
     ${(r.access_gaps || []).map(g => `<div class="gapnote">${esc(g)}</div>`).join('')}
     <p class="mut">Understood as: ${esc(r.hypothesis_as_understood)}</p>
     <h2>Impact sizing</h2>`;
-  if (s.can_size && s.unit_orders) {
-    h += `<div class="kpis">${['low', 'base', 'high'].map(k => `<div class="kpi ${k === 'base' ? 'base' : ''}"><div class="c">${k} case</div><div class="v">${fmt(s.unit_orders[k])}</div><div class="l">lost orders, about $${fmt(s.unit_revenue[k])}</div></div>`).join('')}</div>
+  if (s.can_size && (s.unit_orders || s.unit_revenue)) {
+    h += `<div class="kpis">${['low', 'base', 'high'].map(k => `<div class="kpi ${k === 'base' ? 'base' : ''}"><div class="c">${k} case</div><div class="v">${s.unit_orders ? fmt(s.unit_orders[k]) : '$' + fmt(s.unit_revenue[k])}</div><div class="l">${s.unit_orders ? 'lost orders' + (s.unit_revenue ? ', about $' + fmt(s.unit_revenue[k]) : '') : 'revenue at stake'}</div></div>`).join('')}</div>
       <p class="mut" style="margin-top:10px">${esc(s.formula)} Computed in the sandbox: ${[...new Set(s.claims.map(c => c.query_id))].map(i => cite(i)).join('')}</p>
       <h3>Assumptions</h3><ul>${s.assumptions.map(a => `<li>${esc(a)}</li>`).join('')}</ul>`;
   } else h += `<div class="note">Cannot be sized. ${esc(s.reason)}</div>`;
@@ -250,12 +252,13 @@ function evidenceTab(d) {
     const rows = q.columns && q.columns.length ? `<h3>Result${q.truncated ? ' (truncated)' : ''}</h3><div class="scroll"><table class="t"><tr>${q.columns.map(c => `<th>${esc(c)}</th>`).join('')}</tr>${q.rows.slice(0, 50).map(r => `<tr>${r.map(c => `<td>${fmt(c)}</td>`).join('')}</tr>`).join('')}</table></div>` : '';
     return `<div class="ev-item" data-ev="${esc(q.id)}"><button class="ev-h"><span class="k">${esc(kind)}</span><span class="tagid">${esc(q.id)}</span><span class="tt">${esc(q.title)}</span><span class="chev">&#9656;</span></button>
       <div class="ev-b">${q.error ? `<div class="errbox">${esc(q.error)}</div>` : `<div class="mut">${q.row_count ?? 0} rows${q.ms ? ', ' + q.ms + ' ms' : ''}</div>`}
-      <h3>${q.kind === 'sql' ? 'Query' : q.kind === 'python' ? 'Code' : 'Keywords'}</h3><pre>${esc(q.input)}</pre>${rows}</div></div>`;
+      <h3>${{ sql: 'Query', python: 'Code', usage: 'Tool call' }[q.kind] || 'Keywords'}</h3><pre>${esc(q.input)}</pre>${rows}</div></div>`;
   }).join('') + `</div>`;
 }
 const STEP = { 'input.check': 'Input checked', 'run.start': 'Analysis started', 'tool.get_schema': 'Read the data dictionary',
   'tool.run_sql': 'Queried the warehouse', 'tool.search_call_notes': 'Searched call notes', 'tool.run_python': 'Ran a computation', 'tool.submit_findings': 'Submitted findings',
-  'run.finish': 'Analysis finished', 'run.export': 'Report exported' };
+  'run.finish': 'Analysis finished', 'run.export': 'Report exported', 'tool.run_code': 'Ran analysis code', 'tool.list_usage_tools': 'Read the analytics tool list',
+  'tool.query_usage': 'Queried product analytics', 'tool.search_support_tickets': 'Searched support tickets', 'tool.search_survey_feedback': 'Searched survey feedback' };
 function stepNote(e) {
   const x = e.detail || {}, out = [];
   if (x.reason) out.push(x.reason);
