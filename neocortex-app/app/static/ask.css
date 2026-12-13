@@ -312,3 +312,36 @@ input.proposed,textarea.proposed,.coltable input[type=text].proposed{background:
 .foot .settings{display:flex;align-items:center;gap:10px;padding:7px 4px;border-radius:8px;color:var(--ink2);text-decoration:none}
 .foot .settings:hover{background:#e3e8ef}.foot .settings .ico{width:32px;text-align:center;color:var(--mut)}
 .foot .settings[hidden]{display:none}
+
+/* ---------- sign-in links and the internal panel ---------- */
+.authlink{border:0;background:none;padding:0;color:var(--accent-d);font-size:13px;align-self:center;cursor:pointer}
+.authlink:hover{text-decoration:underline}
+textarea.prompt{width:100%;min-height:320px;resize:vertical;border:1px solid var(--line2);border-radius:8px;padding:10px 12px;font:13px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;background:#fff;color:var(--ink)}
+pre.prompt{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;font:12.5px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:16px}
+
+/* ---- data model ---- */
+.dm-code{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.dm-code > div{flex:1 1 420px}
+.dm-map{border:1px solid var(--line);border-radius:14px;background:var(--canvas);overflow:auto;max-height:68vh;padding:8px}
+.dm-map svg{display:block}
+.dm-node{cursor:pointer;outline:none}
+.dm-node rect{fill:#fff;stroke:var(--line2);stroke-width:1.2}
+.dm-node.events rect{fill:var(--tealbg);stroke:var(--teal)}
+.dm-node.link rect{stroke-dasharray:4 3}
+.dm-node.subtype rect{fill:#fafbfc}
+.dm-node:hover rect,.dm-node:focus rect{stroke:var(--accent);stroke-width:2}
+.dm-node text.n{font:600 12.5px ui-monospace,Consolas,monospace;fill:var(--ink)}
+.dm-node text.s,.dm-alone{font-size:11.5px;fill:var(--mut)}
+.dm-edge{fill:none;stroke:#a9b4c4;stroke-width:1.2}
+.dm-edge.sure{stroke:#5f6f88;stroke-width:1.5}
+.dm-edge.weak{stroke-dasharray:4 4}
+.dm-map marker path{fill:#7d8aa0}
+.dm-map svg.focus .dm-node:not(.lit){opacity:.3}
+.dm-map svg.focus .dm-edge:not(.lit){opacity:.1}
+.dm-map svg.focus .dm-edge.lit{stroke:var(--accent);stroke-width:2}
+.dm-pre{margin:6px 0 0;padding:8px 10px;color:var(--ink);background:#f4f6f9;border:1px solid var(--line);border-radius:8px;font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.dm-act{white-space:nowrap}
+.dm-h{font-size:12px;letter-spacing:.5px;text-transform:uppercase;color:var(--mut);margin:16px 0 6px}
+.dm-links{margin:0;padding:0;list-style:none}
+.dm-links li{margin:4px 0}

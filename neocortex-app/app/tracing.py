@@ -185,7 +185,8 @@ class TraceHandle:
 
 @contextlib.contextmanager
 def run_trace(run_id: str, user_id: str, hypothesis: str, mode: str, *, model: str = "", role: str = "",
-              share_content: bool = True, name: str = TRACE_NAME, tags: tuple[str, ...] = ("ask",)):
+              share_content: bool = True, name: str = TRACE_NAME, tags: tuple[str, ...] = ("ask",),
+              prompts_used: str = "built-in"):
     """Wrap one analysis run in a single Langfuse trace and yield a TraceHandle.
 
     user_id is the pseudonymous NeoCortex user id. share_content=False exports structure only."""
@@ -193,7 +194,8 @@ def run_trace(run_id: str, user_id: str, hypothesis: str, mode: str, *, model: s
         yield TraceHandle()
         return
     from langfuse import propagate_attributes
-    meta = {"run_id": run_id, "llm_mode": mode, "llm_model": model[:100], "role": role, GATE_KEY: str(share_content).lower()}
+    meta = {"run_id": run_id, "llm_mode": mode, "llm_model": model[:100], "role": role, GATE_KEY: str(share_content).lower(),
+            "prompt_versions": prompts_used[:200]}
     root_in = {"hypothesis": redactor.text(hypothesis)} if share_content else {"hypothesis": "[withheld: a source in this run is not approved for the cloud]"}
     with propagate_attributes(user_id=user_id, trace_name=name, tags=list(tags), metadata=meta):
         with _client.start_as_current_observation(name=name, as_type="chain", input=root_in) as span:

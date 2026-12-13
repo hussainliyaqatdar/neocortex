@@ -95,6 +95,19 @@ class Settings:
     public_base_url: str = field(default_factory=lambda: (
         os.getenv("PUBLIC_BASE_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").strip().rstrip("/"))
 
+    # --- email: invitations and password links (see mailer.py) ---
+    resend_api_key: str = field(default_factory=lambda: os.getenv("RESEND_API_KEY", ""))
+    smtp_host: str = field(default_factory=lambda: os.getenv("SMTP_HOST", ""))
+    smtp_port: int = field(default_factory=lambda: _int("SMTP_PORT", 587))
+    smtp_username: str = field(default_factory=lambda: os.getenv("SMTP_USERNAME", ""))
+    smtp_password: str = field(default_factory=lambda: os.getenv("SMTP_PASSWORD", ""))
+    mail_from: str = field(default_factory=lambda: os.getenv("MAIL_FROM", "").strip())
+    mail_outbox_dir: Path = field(default_factory=lambda: Path(os.getenv("MAIL_OUTBOX_DIR", str(ROOT / "data" / "outbox"))))
+
+    # --- NeoCortex's own team: the first member of the internal panel (/internal) ---
+    internal_admin_email: str = field(default_factory=lambda: os.getenv("INTERNAL_ADMIN_EMAIL", "").strip().lower())
+    internal_admin_password: str = field(default_factory=lambda: os.getenv("INTERNAL_ADMIN_PASSWORD", ""))
+
     # --- safety rails for a public deployment ---
     max_runs_per_day: int = field(default_factory=lambda: _int("MAX_RUNS_PER_DAY", 30))
     max_turns: int = field(default_factory=lambda: _int("MAX_TURNS", 24))

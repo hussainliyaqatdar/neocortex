@@ -77,6 +77,18 @@ class Connector(ABC):
     def query(self, guarded_sql: str, max_rows: int, timeout_s: int, db_role: str | None = None) -> dict:
         raise ConnectorError("This connector cannot run SQL.")
 
+    share_all_on_create = False       # True only for synthetic demo data; otherwise nothing is shared until chosen
+
+    def constraints(self) -> dict:
+        """Keys the database itself declares: {"primary_keys": {(schema, table): [columns]},
+        "foreign_keys": [{"from": (schema, table), "columns": [...], "to": (schema, table), "to_columns": [...]}]}.
+        Many warehouses declare none, and then relationships are inferred from names and values."""
+        return {"primary_keys": {}, "foreign_keys": []}
+
+    def quote_name(self, name: str) -> str:
+        """An identifier from the catalog, quoted for this database. A colon would be read as a bind parameter."""
+        return '"' + name.replace('"', '""').replace(":", "\\:") + '"'
+
     def readable_columns(self, db_role: str, schema: str, table: str) -> set[str] | None:
         """The columns this database role may SELECT, or None when the source does not say."""
         return None

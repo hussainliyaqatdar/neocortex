@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import delete, func, insert, select, update
 
-from . import appdb
+from . import appdb, tenancy
 
 STATUSES = ("Draft", "Approved")
 
@@ -98,12 +98,24 @@ def _area_public(a: dict, ms: list[dict]) -> dict:
 def _metric_public(m: dict) -> dict:
     return {"id": m["id"], "area_id": m["area_id"], "name": m["name"], "definition": m["definition"],
             "status": m["status"], "owner": m["owner"], "grain": m["grain"], "caveat": m["caveat"],
+            "sql": m.get("sql") or "", "connector_id": m.get("connector_id") or "",
             "updated_at": _iso(m.get("updated_at")), "updated_by": m.get("updated_by")}
 
 
+def _mine(table, **where) -> list[dict]:
+    """Rows of the organization in scope. None in scope means none."""
+    org = tenancy.current()
+    return appdb.get_all(table, order=where.pop("order", None), org_id=org, **where) if org else []
+
+
+def _one(table, row_id: str) -> dict | None:
+    rows = _mine(table, id=row_id)
+    return rows[0] if rows else None
+
+
 def list_areas() -> list[dict]:
-    areas = appdb.get_all(appdb.metric_areas, order=appdb.metric_areas.c.position)
-    ms = appdb.get_all(appdb.metrics_table, order=appdb.metrics_table.c.name)
+    areas = _mine(appdb.metric_areas, order=appdb.metric_areas.c.position)
+    ms = _mine(appdb.metrics_table, order=appdb.metrics_table.c.name)
     return [_area_public(a, [m for m in ms if m["area_id"] == a["id"]]) for a in areas]
 
 
@@ -116,19 +128,21 @@ def _clean_name(value: str, what: str, lo: int, hi: int) -> str:
 
 def create_area(name: str, description: str, user_email: str | None) -> dict:
     name = _clean_name(name, "A business area name", 2, 60)
+    org = tenancy.require()
+    t = appdb.metric_areas
     with appdb.engine().begin() as c:
-        if c.execute(select(func.count()).select_from(appdb.metric_areas).where(
-                func.lower(appdb.metric_areas.c.name) == name.lower())).scalar():
+        if c.execute(select(func.count()).select_from(t).where(
+                (func.lower(t.c.name) == name.lower()) & (t.c.org_id == org))).scalar():
             raise KnowledgeError(f"A business area called '{name}' already exists.")
-        pos = (c.execute(select(func.max(appdb.metric_areas.c.position))).scalar() or 0) + 1
+        pos = (c.execute(select(func.max(t.c.position)).where(t.c.org_id == org)).scalar() or 0) + 1
         aid = appdb.new_id()
-        c.execute(insert(appdb.metric_areas).values(id=aid, name=name, description=(description or "").strip()[:500],
-                                                    position=pos, created_at=_now(), created_by=user_email))
+        c.execute(insert(t).values(id=aid, org_id=org, name=name, description=(description or "").strip()[:500],
+                                   position=pos, created_at=_now(), created_by=user_email))
     return _area_public(appdb.get_one(appdb.metric_areas, id=aid), [])
 
 
 def update_area(aid: str, *, name: str | None, description: str | None) -> dict:
-    a = appdb.get_one(appdb.metric_areas, id=aid)
+    a = _one(appdb.metric_areas, aid)
     if not a:
         raise KnowledgeError("Business area not found.")
     vals: dict = {}
@@ -136,7 +150,8 @@ def update_area(aid: str, *, name: str | None, description: str | None) -> dict:
         name = _clean_name(name, "A business area name", 2, 60)
         with appdb.engine().connect() as c:
             if c.execute(select(func.count()).select_from(appdb.metric_areas).where(
-                    (func.lower(appdb.metric_areas.c.name) == name.lower()) & (appdb.metric_areas.c.id != aid))).scalar():
+                    (func.lower(appdb.metric_areas.c.name) == name.lower()) & (appdb.metric_areas.c.id != aid)
+                    & (appdb.metric_areas.c.org_id == tenancy.require()))).scalar():
                 raise KnowledgeError(f"A business area called '{name}' already exists.")
         vals["name"] = name
     if description is not None:
@@ -149,7 +164,7 @@ def update_area(aid: str, *, name: str | None, description: str | None) -> dict:
 
 
 def delete_area(aid: str) -> None:
-    a = appdb.get_one(appdb.metric_areas, id=aid)
+    a = _one(appdb.metric_areas, aid)
     if not a:
         raise KnowledgeError("Business area not found.")
     n = len(appdb.get_all(appdb.metrics_table, area_id=aid))
@@ -161,7 +176,8 @@ def delete_area(aid: str) -> None:
 
 def _name_taken(name: str, exclude_id: str | None = None) -> bool:
     with appdb.engine().connect() as c:
-        q = select(func.count()).select_from(appdb.metrics_table).where(func.lower(appdb.metrics_table.c.name) == name.lower())
+        q = select(func.count()).select_from(appdb.metrics_table).where(
+            (func.lower(appdb.metrics_table.c.name) == name.lower()) & (appdb.metrics_table.c.org_id == tenancy.require()))
         if exclude_id:
             q = q.where(appdb.metrics_table.c.id != exclude_id)
         return bool(c.execute(q).scalar())
@@ -187,7 +203,7 @@ def _check_metric_fields(v: dict) -> dict:
 
 
 def create_metric(area_id: str, v: dict, *, user_email: str | None, can_approve: bool) -> dict:
-    if not appdb.get_one(appdb.metric_areas, id=area_id):
+    if not _one(appdb.metric_areas, area_id):
         raise KnowledgeError("Business area not found.")
     f = _check_metric_fields({"status": "Draft", "owner": "", "grain": "", "caveat": "", **v})
     if "name" not in f or "definition" not in f:
@@ -198,19 +214,20 @@ def create_metric(area_id: str, v: dict, *, user_email: str | None, can_approve:
         raise KnowledgeError("You can add a metric as a draft. Someone with the approve permission must approve it.")
     mid = appdb.new_id()
     with appdb.engine().begin() as c:
-        c.execute(insert(appdb.metrics_table).values(id=mid, area_id=area_id, updated_at=_now(), updated_by=user_email, **f))
+        c.execute(insert(appdb.metrics_table).values(id=mid, org_id=tenancy.require(), area_id=area_id, updated_at=_now(),
+                                                     updated_by=user_email, **f))
     return _metric_public(appdb.get_one(appdb.metrics_table, id=mid))
 
 
 def update_metric(mid: str, v: dict, *, user_email: str | None, can_approve: bool) -> dict:
-    m = appdb.get_one(appdb.metrics_table, id=mid)
+    m = _one(appdb.metrics_table, mid)
     if not m:
         raise KnowledgeError("Metric not found.")
     f = _check_metric_fields({k: val for k, val in v.items() if k != "area_id"})
     if "name" in f and _name_taken(f["name"], exclude_id=mid):
         raise KnowledgeError(f"A metric called '{f['name']}' already exists.")
     if "area_id" in v and v["area_id"] != m["area_id"]:
-        if not appdb.get_one(appdb.metric_areas, id=v["area_id"]):
+        if not _one(appdb.metric_areas, v["area_id"]):
             raise KnowledgeError("Business area not found.")
         f["area_id"] = v["area_id"]
     if not can_approve:
@@ -226,7 +243,7 @@ def update_metric(mid: str, v: dict, *, user_email: str | None, can_approve: boo
 
 
 def delete_metric(mid: str) -> dict:
-    m = appdb.get_one(appdb.metrics_table, id=mid)
+    m = _one(appdb.metrics_table, mid)
     if not m:
         raise KnowledgeError("Metric not found.")
     with appdb.engine().begin() as c:
@@ -236,10 +253,10 @@ def delete_metric(mid: str) -> dict:
 
 def approved_metrics() -> list[dict]:
     """What the agent is told: approved metrics with their business area."""
-    areas = {a["id"]: a["name"] for a in appdb.get_all(appdb.metric_areas)}
+    areas = {a["id"]: a["name"] for a in _mine(appdb.metric_areas)}
     return [{"name": m["name"], "definition": m["definition"], "caveat": m["caveat"], "grain": m["grain"],
              "area": areas.get(m["area_id"], "")}
-            for m in appdb.get_all(appdb.metrics_table, order=appdb.metrics_table.c.name) if m["status"] == "Approved"]
+            for m in _mine(appdb.metrics_table, order=appdb.metrics_table.c.name) if m["status"] == "Approved"]
 
 
 # ------------------------------------------------------------------------------ first-run seed
@@ -248,7 +265,8 @@ _AREA_OF = {"shipping_step_abandonment": "Product", "checkout_conversion": "Prod
 
 
 def seed() -> None:
-    """Fill an empty context layer from the shipped YAML (the NovaCart demo). Never touches existing content."""
+    """Fill the empty context layer of the organization in scope from the shipped YAML (the NovaCart demo).
+    Never touches existing content."""
     from . import connectors
     from .context import dictionary
     d = dictionary()
@@ -259,7 +277,7 @@ def seed() -> None:
             save_table(demo["id"], home, t, description=v["description"], status=v["status"],
                        columns={c: {"description": cv["description"], "pii": bool(cv.get("pii"))}
                                 for c, cv in v["columns"].items()}, user_email="system")
-    if not appdb.get_all(appdb.metric_areas):
+    if not _mine(appdb.metric_areas):
         ids: dict[str, str] = {}
         for m in d["metrics"]:
             area = _AREA_OF.get(m["name"], "General")

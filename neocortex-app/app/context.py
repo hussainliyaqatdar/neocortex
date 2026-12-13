@@ -41,8 +41,11 @@ def schema_for_role(role, reflected: dict[str, list[dict]]) -> str:
     for m in knowledge.approved_metrics():
         extra = f" Caveat: {m['caveat']}" if m["caveat"] else ""
         lines.append(f"  - {m['name']}{' (' + m['area'] + ')' if m['area'] else ''}: {' '.join(str(m['definition']).split())}{extra}")
-    lines.append("")
-    lines.append("BUSINESS NOTES:")
-    for n in dictionary()["business_notes"]:
-        lines.append(f"  - {n}")
+    from . import connectors
+    rec = connectors.get(role.sql_connector_id) if role.sql_connector_id else None
+    if rec and rec["kind"] == "demo_warehouse":          # these notes describe the demo company only
+        lines.append("")
+        lines.append("BUSINESS NOTES:")
+        for n in dictionary()["business_notes"]:
+            lines.append(f"  - {n}")
     return "\n".join(lines)

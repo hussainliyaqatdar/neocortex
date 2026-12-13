@@ -9,7 +9,7 @@ from app import appdb, audit, connectors, policy, security
 from app.runs import store
 from app.tools import ToolCtx, do_run_sql, do_search_call_notes
 
-from .conftest import ADMIN, PM, PW, SAM, Api
+from .conftest import ADMIN, PM, PW, SAM, Api, join
 
 
 def ctx_for(email: str) -> ToolCtx:
@@ -53,7 +53,7 @@ def test_logout_ends_session(server):
 # ------------------------------------------------------------------ permissions by role
 
 @pytest.mark.parametrize("path", ["/api/admin/connectors", "/api/admin/users", "/api/admin/audit",
-                                  "/api/admin/dictionary/warehouses", "/api/admin/metrics", "/api/admin/spike"])
+                                  "/api/admin/dictionary/warehouses", "/api/admin/metrics"])
 def test_pm_cannot_use_admin_api(pm, admin, path):
     assert pm.get(path).status_code == 403
     assert admin.get(path).status_code == 200
@@ -66,10 +66,7 @@ def test_denied_admin_access_is_audited(pm):
 
 def test_reviewer_can_read_but_not_run_or_export(admin, pm, server):
     d = pm.run("Checkout drop-off is driven by shipping costs that appear too late in the flow.")
-    r = admin.post("/api/admin/users", json={"email": "rita@example.com", "name": "Rita", "role": "reviewer",
-                                              "password": "Reviewer-Pass-99"})
-    assert r.status_code == 200, r.text
-    rita = Api(server, "rita@example.com", "Reviewer-Pass-99")
+    _, rita = join(server, admin, "rita@example.com", "Rita", "reviewer", "Reviewer-Pass-99")
     assert rita.get(f"/api/runs/{d['id']}").status_code == 200
     assert rita.post("/api/runs", json={"hypothesis": "Checkout drop-off is caused by shipping."}).status_code == 403
     assert rita.get(f"/api/runs/{d['id']}/export").status_code == 403
@@ -208,10 +205,8 @@ def test_unapproved_connector_modes_are_refused(admin):
 # ------------------------------------------------------------------ users
 
 def test_user_admin_rules(admin, server):
-    assert admin.post("/api/admin/users", json={"email": "weak@example.com", "name": "W", "role": "pm", "password": "short"}).status_code == 400
-    r = admin.post("/api/admin/users", json={"email": "temp@example.com", "name": "Temp", "role": "pm", "password": "Temp-Passw0rd-1"})
-    uid = r.json()["id"]
-    temp = Api(server, "temp@example.com", "Temp-Passw0rd-1")
+    u, temp = join(server, admin, "temp@example.com", "Temp", "pm", "Temp-Passw0rd-1")
+    uid = u["id"]
     assert temp.get("/api/me").status_code == 200
     admin.patch(f"/api/admin/users/{uid}", json={"status": "disabled"})
     assert temp.get("/api/me").status_code == 401                      # session ended at once

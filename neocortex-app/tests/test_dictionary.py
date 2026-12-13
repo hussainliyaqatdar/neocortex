@@ -4,7 +4,7 @@ import pytest
 from app import connectors, knowledge, policy
 from app.context import schema_for_role
 
-from .conftest import ADMIN, PM, Api
+from .conftest import ADMIN, PM, Api, join
 
 
 @pytest.fixture(scope="module")
@@ -45,17 +45,14 @@ def test_pm_cannot_touch_the_context_layer(pm, method, path, body):
 
 
 def test_steward_can_edit_the_dictionary_but_not_change_scope(admin, demo_id):
-    u = admin.post("/api/admin/users", json={"email": "stew@demo.neocortex", "name": "Stew", "role": "steward",
-                                              "password": "Test-Passw0rd-xyz"})
-    assert u.status_code == 200, u.text
+    u, st = join(str(admin.base_url).rstrip("/"), admin, "stew@demo.neocortex", "Stew", "steward")
     try:
-        st = Api(admin.base_url.__str__().rstrip("/"), "stew@demo.neocortex")
         d = st.get(f"/api/admin/dictionary/{demo_id}")
         assert d.status_code == 200 and d.json()["can_scope"] is False
         assert st.put(f"/api/admin/dictionary/{demo_id}/scope", json={"tables": []}).status_code == 403
         assert st.get("/api/admin/metrics").json()["can_approve"] is True
     finally:
-        assert admin.patch(f"/api/admin/users/{u.json()['id']}", json={"status": "disabled"}).status_code == 200
+        assert admin.patch(f"/api/admin/users/{u['id']}", json={"status": "disabled"}).status_code == 200
 
 
 # ------------------------------------------------------------------ warehouses, schemas, tables
