@@ -1,14 +1,11 @@
 // NeoCortex Admin. Same shell as the Ask page. All dynamic text goes through esc() before it is placed into HTML.
 let CFG, PERMS;
-const statusKind = { pass: 'ok', fail: 'bad', warn: 'warn', skip: 'gray' };
 const PAGES = [
-  ['spike', 'Spike checks', 'manage_connectors', '&#10003;'],
   ['connectors', 'Connectors', 'manage_connectors', '&#9741;'],
   ['users', 'Users and access', 'manage_users', '&#9786;'],
   ['roles', 'Roles', 'manage_users', '&#9873;'],
   ['dictionary', 'Data dictionary', 'edit_dictionary', '&#9638;'],
   ['metrics', 'Metric definitions', 'edit_dictionary', '&#8721;'],
-  ['traces', 'Traces and evals', 'manage_connectors', '&#8767;'],
 ];
 const ROUTES = {};
 
@@ -40,60 +37,6 @@ function route() {
   $('#page').innerHTML = '<p class="mut">Loading…</p>';
   Promise.resolve(ROUTES[pg[0]]()).catch(e => { $('#page').innerHTML = `<div class="notebad">${esc(e.message)}</div>`; });
 }
-
-/* ---------------------------------------------------------------- helpers */
-function head(title, sub, actions) {
-  return `<div class="pagehead"><h1>${esc(title)}</h1><div class="sp"></div>${actions || ''}<p>${esc(sub)}</p></div>`;
-}
-let GUARD = null, GUARD_AT = 0;   // GUARD returns true while the open drawer has unsaved edits
-function openDrawer(html, opts = {}) {
-  GUARD = opts.guard || null;
-  $('#drawer').innerHTML = html; $('#app').classList.add('drawer-open');
-  $$('[data-act=close]', $('#drawer')).forEach(b => b.onclick = () => closeDrawer());
-  return $('#drawer');
-}
-function closeDrawer(force) {
-  if (force !== true && GUARD && GUARD() && Date.now() - GUARD_AT > 5000) { GUARD_AT = Date.now(); toast('Unsaved changes. Close again to discard them.', true); return; }
-  GUARD = null; GUARD_AT = 0; $('#app').classList.remove('drawer-open');
-}
-function frame(title, sub, tabs, tab, body) {
-  return `<div class="d-hd"><div class="dt"><b>${esc(title)}</b><span>${sub}</span></div><button class="iconbtn" data-act="close" title="Close">&#10005;</button></div>
-    ${tabs.length ? `<div class="d-tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${esc(l)}</button>`).join('')}</div>` : ''}
-    <div class="d-bd">${body}</div>`;
-}
-async function busy(btn, label, fn) {
-  const old = btn.innerHTML; btn.disabled = true; if (label) btn.textContent = label;
-  try { await fn(); } catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.innerHTML = old; }
-}
-/* A destructive button that needs a second click. */
-function armed(btn, fn) {
-  let t; btn.onclick = () => {
-    if (btn.dataset.armed) { clearTimeout(t); fn(btn); return; }
-    btn.dataset.armed = '1'; btn.dataset.label = btn.textContent; btn.textContent = 'Click again to confirm';
-    t = setTimeout(() => { delete btn.dataset.armed; btn.textContent = btn.dataset.label; }, 4000);
-  };
-}
-// The server sends UTC times without a zone marker. Treat them as UTC, not local time.
-const utc = (iso) => new Date(/[zZ]$|[+-]\d\d:?\d\d$/.test(iso) ? iso : iso + 'Z');
-const ago = (iso) => { if (!iso) return 'Never'; const s = (Date.now() - utc(iso)) / 1000; return s < 90 ? 'Just now' : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : utc(iso).toLocaleDateString(); };
-const when = (iso) => iso ? utc(iso).toLocaleString() : '';
-
-/* ---------------------------------------------------------------- spike checks */
-ROUTES.spike = async () => {
-  const last = await api('/api/admin/spike');
-  $('#page').innerHTML = head('Spike checks', 'Each check answers one exit question from the PRD. Skipped means a key is missing. Warn means the risk is real but the design already handles it.',
-    '<button class="btn primary" id="runall">Run all checks</button>') + `<div id="when" class="mut" style="margin:-6px 0 10px"></div><div id="res"></div>`;
-  const draw = (d) => {
-    if (!d.results) { $('#res').innerHTML = '<div class="panel empty">Not run yet.</div>'; return; }
-    $('#when').textContent = `Last run: ${when(d.at)}`;
-    const c = d.results.reduce((a, r) => (a[r.status] = (a[r.status] || 0) + 1, a), {});
-    $('#res').innerHTML = `<p>${Object.entries(c).map(([k, n]) => pill(`${n} ${k}`, statusKind[k])).join(' ')}</p>
-      <div class="tblwrap"><table class="dt"><tr><th>Check</th><th>Result</th><th>Detail</th><th>Exit gate</th></tr>${d.results.map(r => `<tr><td><b>${esc(r.title)}</b></td>
-      <td>${pill(r.status, statusKind[r.status])}<div class="sub2">${r.ms} ms</div></td><td>${esc(r.detail)}</td><td class="sub2">${esc(r.gate)}</td></tr>`).join('')}</table></div>`;
-  };
-  draw(last);
-  $('#runall').onclick = (e) => busy(e.currentTarget, 'Running…', async () => draw(await api('/api/admin/spike', { method: 'POST' })));
-};
 
 /* ---------------------------------------------------------------- connectors */
 const SOURCE_LABELS = [['sql', 'Query the warehouse'], ['calls', 'Search call notes'], ['clickstream', 'Query product analytics (Mixpanel, Amplitude)'],
@@ -197,7 +140,8 @@ function addForm(kind) {
   $('#c-save').onclick = (e) => busy(e.currentTarget, 'Creating…', async () => {
     try {
       const rec = await api('/api/admin/connectors', { method: 'POST', body: { kind, name: $('#c-name').value, values: collect(dr), access_mode: $('#c-mode')?.value || 'manual' } });
-      toast(rec.auth ? 'Connector created. Now choose Connect.' : 'Connector created. Test it, then choose what to expose.');
+      toast(rec.auth ? 'Connector created. Now choose Connect.' : rec.category === 'code' ? 'Connector created. Test it, then infer the data model again.'
+        : rec.synthetic && rec.exposed_tables ? 'Demo warehouse added. Open Data model to infer it.' : 'Connector created. Test it, then choose what to expose.');
       await ROUTES.connectors(); openConn(rec.id, 'settings');
     } catch (x) { $('#c-err').textContent = x.message; }
   });
@@ -345,30 +289,18 @@ const ROLE_LABEL = (k) => (USERS.roles.find(r => r.key === k) || { label: k }).l
 ROUTES.users = async () => {
   USERS = await api('/api/admin/users');
   $('#page').innerHTML = head('Users and access', 'Who can sign in, what role they have, and any limits on top of the role. Policy is checked on every agent tool call.',
-    '<button class="btn primary" id="addu">Add user</button>') +
+    '<button class="btn primary" id="addu">Invite user</button>') + mailNote(USERS.email_delivery) +
     `<div class="tblwrap"><table class="dt"><tr><th>User</th><th>Role</th><th>Status</th><th>Last sign-in</th></tr>${USERS.users.map(u => `<tr class="click" data-id="${esc(u.id)}">
       <td><b>${esc(u.name)}</b><div class="sub2">${esc(u.email)}</div></td><td>${esc(u.role_label)}${Object.keys(u.policy).length ? ' ' + pill('Custom access', 'info') : ''}</td>
-      <td>${pill(u.status, u.status === 'active' ? 'ok' : 'gray')}</td><td class="sub2">${esc(ago(u.last_login_at))}</td></tr>`).join('')}</table></div>
-    <div class="note">Sign-in with your company identity (OIDC single sign-on) is planned. Until then, admins create accounts here.</div>`;
+      <td>${userStatus(u.status)}</td><td class="sub2">${esc(ago(u.last_login_at))}</td></tr>`).join('')}</table></div>
+    <div class="note">Sign-in with your company identity (OIDC single sign-on) is planned. Until then, invite people here and they set their own password.</div>`;
   $('#addu').onclick = addUser;
   $$('tr.click[data-id]').forEach(r => r.onclick = () => openUser(r.dataset.id, 'profile'));
 };
 
 function addUser() {
-  const body = `<div class="formgrid"><label class="fld">Name *<input id="u-name" autocomplete="off"></label>
-    <label class="fld">Work email *<input id="u-email" type="email" autocomplete="off"></label>
-    <label class="fld">Role<select id="u-role">${USERS.roles.map(r => `<option value="${esc(r.key)}" ${r.key === 'pm' ? 'selected' : ''}>${esc(r.label)}</option>`).join('')}</select><span class="help" id="u-rd"></span></label>
-    <label class="fld">Temporary password *<input id="u-pass" type="text" autocomplete="off"><span class="help">At least 10 characters with upper and lower case letters and a number. Share it securely.</span></label>
-    <div class="formerr" id="u-err"></div><div class="btnrow"><button class="btn primary" id="u-save">Create user</button></div></div>`;
-  openDrawer(frame('Add a user', 'They sign in with email and password', [], '', body));
-  const rd = () => $('#u-rd').textContent = (USERS.roles.find(r => r.key === $('#u-role').value) || {}).description || '';
-  $('#u-role').onchange = rd; rd();
-  $('#u-save').onclick = (e) => busy(e.currentTarget, 'Creating…', async () => {
-    try {
-      const u = await api('/api/admin/users', { method: 'POST', body: { name: $('#u-name').value, email: $('#u-email').value, role: $('#u-role').value, password: $('#u-pass').value } });
-      toast('User created'); await ROUTES.users(); openUser(u.id, 'profile');
-    } catch (x) { $('#u-err').textContent = x.message; }
-  });
+  inviteDrawer({ title: 'Invite a user', roles: USERS.roles, post: '/api/admin/users',
+    done: async (u) => { await ROUTES.users(); } });
 }
 
 let UCUR = null;
@@ -383,19 +315,18 @@ async function openUser(id, tab) {
   if (tab === 'profile') {
     body.innerHTML = `<div class="formgrid"><label class="fld">Name<input id="p-name" value="${esc(u.name)}"></label>
       <label class="fld">Role<select id="p-role">${USERS.roles.map(r => `<option value="${esc(r.key)}" ${r.key === u.role ? 'selected' : ''}>${esc(r.label)}</option>`).join('')}</select><span class="help" id="p-rd"></span></label>
-      <label class="fld">Status<select id="p-status"><option value="active" ${u.status === 'active' ? 'selected' : ''}>Active</option><option value="disabled" ${u.status === 'disabled' ? 'selected' : ''}>Disabled (signed out at once)</option></select></label>
-      <label class="fld">Reset password<input id="p-pass" type="text" autocomplete="off" placeholder="Leave empty to keep the current password"><span class="help">Resetting also signs them out everywhere.</span></label>
-      <div class="formerr" id="p-err"></div><div class="btnrow"><button class="btn primary" id="p-save">Save changes</button></div>
+      ${statusSelect(u)}
+      <div class="formerr" id="p-err"></div><div class="btnrow"><button class="btn primary" id="p-save">Save changes</button>${linkButton(u)}</div><div id="p-link"></div>
       <p class="sub2">Created ${esc(when(u.created_at))}. Last sign-in ${esc(ago(u.last_login_at))}.</p></div>`;
     const rd = () => $('#p-rd').textContent = (USERS.roles.find(r => r.key === $('#p-role').value) || {}).description || '';
     $('#p-role').onchange = rd; rd();
     $('#p-save').onclick = (e) => busy(e.currentTarget, 'Saving…', async () => {
       try {
         const patch = { name: $('#p-name').value, role: $('#p-role').value, status: $('#p-status').value };
-        if ($('#p-pass').value) patch.password = $('#p-pass').value;
         await save(patch); await ROUTES.users(); openUser(id, 'profile');
       } catch (x) { $('#p-err').textContent = x.message; }
     });
+    wireLinkButton(`/api/admin/users/${id}/send-link`);
   } else if (tab === 'access') accessTab(u, body, save);
   else if (tab === 'identity') identityTab(u, body, save);
   else {
@@ -603,7 +534,7 @@ function ddOpen(key) {
       ${s ? '' : `<label class="fld" style="max-width:240px;margin-top:10px">Status<select id="dd-status"><option ${d.status === 'Draft' ? 'selected' : ''}>Draft</option><option ${d.status === 'Approved' ? 'selected' : ''}>Approved</option></select>
         <span class="help">Draft tables are hidden from agents.</span></label>`}
       <table class="coltable" style="margin-top:14px"><tr><th>Column</th><th style="width:58%">Description</th><th class="c">PII</th><th class="c">In scope</th></tr>
-        ${t.columns.map(c => { const cd = d.cols[c.name], sc = s?.columns[c.name]; return `<tr><td><span class="tag">${esc(c.name)}</span><div class="sub2">${esc(c.type || '')}</div></td>
+        ${t.columns.map(c => { const cd = d.cols[c.name], sc = s?.columns[c.name]; return `<tr><td><span class="tag">${esc(c.name)}</span><div class="sub2">${c.business_name ? esc(c.business_name) + ' &middot; ' : ''}${esc(c.type || '')}</div></td>
           <td><input type="text" data-c="${esc(c.name)}" data-f="description" class="${sc?.description ? 'proposed' : ''}" value="${esc(cd.description)}" placeholder="What this column holds" maxlength="1000">${changedBy(sc?.description, c.description)}</td>
           <td class="c"><input type="checkbox" data-c="${esc(c.name)}" data-f="pii" ${cd.pii ? 'checked' : ''} title="Mark as personal data"></td>
           <td class="c"><input type="checkbox" data-c="${esc(c.name)}" data-f="in_scope" ${cd.in_scope ? 'checked' : ''} ${can && d.in_scope ? '' : 'disabled'} title="${can ? 'Let agents read this column' : 'Only admins can change scope'}"></td></tr>`; }).join('')}</table>
@@ -700,7 +631,7 @@ function metDraw() {
     (a ? `<div class="panel"><div class="tbl-head"><h2 style="font-family:inherit">${esc(a.name)}</h2><span class="sub2">${esc(a.description)}</span><div class="sp"></div>
         <button class="btn sm" id="m-editarea">Edit area</button><button class="btn primary sm" id="m-add">Add metric</button></div>
       ${a.metrics.length ? `<table class="dt"><tr><th>Metric</th><th>Definition</th><th>Owner and grain</th><th>Status</th></tr>${a.metrics.map(m => `<tr class="click" data-m="${esc(m.id)}">
-        <td><b>${esc(m.name)}</b></td><td><div class="metric-def">${esc(m.definition)}</div>${m.caveat ? `<div class="sub2">Caveat: ${esc(m.caveat)}</div>` : ''}</td>
+        <td><b>${esc(m.name)}</b></td><td><div class="metric-def">${esc(m.definition)}</div>${m.sql ? `<div class="sub2 mono">${esc(m.sql)}</div>` : ''}${m.caveat ? `<div class="sub2">Caveat: ${esc(m.caveat)}</div>` : ''}</td>
         <td class="sub2">${esc(m.owner || 'No owner')}${m.grain ? '<br>Grain: ' + esc(m.grain) : ''}</td><td>${st(m.status)}</td></tr>`).join('')}</table>`
         : `<div class="empty">No metrics in ${esc(a.name)} yet.<br><br><button class="btn primary" id="m-add2">Add the first metric</button></div>`}</div>`
       : '<div class="panel empty">No business areas yet. Add one (for example Product, Marketing, Operations, Growth or Customer Support), then add metrics under it.</div>');
@@ -790,11 +721,16 @@ function metricForm(m, areaId) {
     <div class="toolbar" style="margin:0"><label class="fld"><span>Owner</span><input id="mf-owner" value="${esc(m ? m.owner : '')}" maxlength="120" placeholder="Growth PM"></label>
       <label class="fld"><span>Grain</span><input id="mf-grain" value="${esc(m ? m.grain : '')}" maxlength="60" placeholder="session, order, customer"></label></div>
     <label class="fld">Caveat<input id="mf-cav" value="${esc(m ? m.caveat : '')}" maxlength="1000" placeholder="Optional. Known limits of this metric"></label>
+    ${m && m.sql ? `<div><div class="sub2">Formula, run live on the warehouse</div><pre class="dm-pre">${esc(m.sql)}</pre><button class="btn sm" id="mf-run" type="button">Run now</button> <b id="mf-val"></b></div>` : ''}
     <label class="fld">Status<select id="mf-status"><option ${!m || m.status === 'Draft' ? 'selected' : ''}>Draft</option><option ${m && m.status === 'Approved' ? 'selected' : ''} ${MET.can_approve ? '' : 'disabled'}>Approved</option></select>
       <span class="help">${MET.can_approve ? 'Agents use approved metrics only.' : 'Drafts are saved for review. Someone with the approve permission must approve it. Changing an approved metric sends it back to draft.'}</span></label>
     <div class="formerr" id="mf-err" role="alert"></div>
     <div class="btnrow"><button class="btn primary" id="mf-save">${m ? 'Save' : 'Add metric'}</button>${m ? '<button class="btn danger" id="mf-del">Delete metric</button>' : ''}</div></div>`));
   $('#mf-name', dr).focus();
+  $('#mf-run', dr) && ($('#mf-run', dr).onclick = (e) => busy(e.currentTarget, 'Querying…', async () => {
+    const r = await api(`/api/admin/model/${m.connector_id}/metrics/${m.id}/value`, { method: 'POST' });
+    $('#mf-val', dr).textContent = r.value == null ? 'No data' : r.value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  }));
   $('#mf-save', dr).onclick = (e) => busy(e.currentTarget, 'Saving…', async () => {
     try {
       const body = { area_id: $('#mf-area').value, name: $('#mf-name').value, definition: $('#mf-def').value, owner: $('#mf-owner').value,
@@ -808,11 +744,3 @@ function metricForm(m, areaId) {
     catch (x) { $('#mf-err').textContent = x.message; }
   });
 }
-
-/* ---------------------------------------------------------------- traces */
-ROUTES.traces = async () => {
-  $('#page').innerHTML = head('Traces and evals', 'See how each run reasoned and what it cost.') +
-    `<div class="panel"><p style="margin:0">${CFG.langfuse ? `Tracing is on. Every run is one Langfuse trace with spans for each agent step, tool call and model call. The verifier scores <span class="tag">citation_coverage</span> and <span class="tag">verifier_passed</span> are attached to the trace.<p><a href="${esc(CFG.langfuse_host)}" target="_blank" rel="noopener">Open Langfuse Cloud</a></p>` :
-      `Tracing is off because Langfuse keys are not set. Add <span class="tag">LANGFUSE_PUBLIC_KEY</span> and <span class="tag">LANGFUSE_SECRET_KEY</span> and restart.`}</p></div>
-    <div class="note">One eval is live: every input is checked to be a product hypothesis before an analysis starts (cases in evals/). Admin-built evals (datasets, judges, run comparison) come in Phase 3. For now, the ground-truth check on each report compares the agent's numbers to values the synthetic data was built to produce.</div>`;
-};

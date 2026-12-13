@@ -136,6 +136,28 @@ class Postgres(Connector):
         return {"columns": cols, "rows": [[dbmod._jsonable(v) for v in r] for r in rows[:max_rows]],
                 "truncated": truncated, "ms": int((time.monotonic() - started) * 1000)}
 
+    def constraints(self) -> dict:
+        # pg_catalog, not information_schema: the latter hides constraints from a user who only has SELECT
+        sql = text(
+            "SELECT c.contype, n.nspname, t.relname, "
+            "  (SELECT array_agg(a.attname ORDER BY k.i) FROM unnest(c.conkey) WITH ORDINALITY k(n, i) "
+            "     JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.n), "
+            "  fn.nspname, ft.relname, "
+            "  (SELECT array_agg(a.attname ORDER BY k.i) FROM unnest(c.confkey) WITH ORDINALITY k(n, i) "
+            "     JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = k.n) "
+            "FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace "
+            "LEFT JOIN pg_class ft ON ft.oid = c.confrelid LEFT JOIN pg_namespace fn ON fn.oid = ft.relnamespace "
+            "WHERE c.contype IN ('p', 'f') AND n.nspname NOT IN ('pg_catalog', 'information_schema')")
+        pks: dict[tuple[str, str], list] = {}
+        fks: list[dict] = []
+        with self._engine().connect() as conn:
+            for kind, sch, tbl, cols, fsch, ftbl, fcols in conn.execute(sql):
+                if kind == "p":
+                    pks[(sch, tbl)] = list(cols)
+                else:
+                    fks.append({"from": (sch, tbl), "columns": list(cols), "to": (fsch, ftbl), "to_columns": list(fcols)})
+        return {"primary_keys": pks, "foreign_keys": fks}
+
     def readable_columns(self, db_role: str, schema: str, table: str) -> set[str] | None:
         check_ident(db_role, "Database role")
         sql = text(

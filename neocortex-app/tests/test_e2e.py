@@ -1,6 +1,6 @@
 import httpx
 
-from .conftest import ADMIN, Api
+from .conftest import Api
 
 SHIP = "Checkout drop-off is driven by shipping costs that appear too late in the flow."
 
@@ -16,12 +16,12 @@ def test_config(pm):
     assert cfg["llm_mode"] == "fake" and cfg["user"]["role"] == "pm"
 
 
-def test_shipping_run_matches_ground_truth(pm):
+def test_shipping_run_matches_ground_truth(pm, staff):
     d = pm.run(SHIP)
     assert d["status"] == "done", d["error"]
     assert d["verification"]["passed"] and d["verification"]["coverage"] == 1.0
     assert d["report"]["verdict"] == "Supported"
-    score = pm.get(f"/api/runs/{d['id']}/score").json()["score"]
+    score = staff.get(f"/api/internal/traces/{d['id']}/score").json()["score"]
     assert score and score["passed"], score
 
 
@@ -40,8 +40,8 @@ def test_unknown_hypothesis_is_inconclusive_not_invented(pm):
     assert d["report"]["sizing"]["can_size"] is False
 
 
-def test_spike_deterministic_checks_pass(admin):
-    res = admin.post("/api/admin/spike").json()["results"]
+def test_spike_deterministic_checks_pass(staff):
+    res = staff.post("/api/internal/spike").json()["results"]
     failed = [r["id"] for r in res if r["status"] == "fail"]
     assert not failed, failed
 

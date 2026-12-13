@@ -32,6 +32,12 @@ def main() -> int:
     ap.add_argument("--min-accuracy", type=float, default=0.9)
     args = ap.parse_args()
 
+    if not args.rules:
+        from sqlalchemy import inspect
+
+        from app import appdb, prompts
+        if not inspect(appdb.engine()).has_table("prompt_versions"):   # the app has not run since prompts became editable
+            prompts._active_rows = dict
     from app import tracing
     tracing.setup()
     results = asyncio.run(evaluate(args.rules))

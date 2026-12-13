@@ -14,3 +14,7 @@ data/app.db*
 data/secret.key
 data/*.db-shm
 data/*.db-wal
+# emails written locally when no mail service is set up (they hold password links)
+data/outbox/
+data/acme_demo.db
+data/acme_demo.building

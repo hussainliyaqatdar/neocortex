@@ -8,10 +8,12 @@ from datetime import datetime, timezone
 
 from sqlalchemy import delete as sa_delete, insert, update
 
-from .. import appdb, oauth, security
+from .. import appdb, oauth, security, tenancy
 from ..config import settings
+from .acme_demo import AcmeDemo
 from .base import Connector, ConnectorError, PlannedConnector
 from .demo_warehouse import DemoWarehouse
+from .github import GitHubRepo
 from .granola import Granola
 from .hotjar import Hotjar
 from .mcp import Amplitude, Mixpanel
@@ -20,7 +22,7 @@ from .snowflake import Snowflake
 from .zendesk import Zendesk
 
 REGISTRY: dict[str, type[Connector]] = {c.kind: c for c in (
-    DemoWarehouse, Postgres, Snowflake, Mixpanel, Amplitude, Zendesk, Hotjar, Granola)}
+    DemoWarehouse, Postgres, Snowflake, Mixpanel, Amplitude, Zendesk, Hotjar, Granola, AcmeDemo, GitHubRepo)}
 
 PLANNED = [
     PlannedConnector("redshift", "AWS Redshift", "sql", 2, "Wave 2."),
@@ -30,7 +32,8 @@ PLANNED = [
 ]
 
 CATEGORIES = {"sql": "Databases and warehouses", "clickstream": "Clickstream events", "support": "Customer support",
-              "calls": "Sales and CS calls", "recordings": "Surveys and feedback"}
+              "calls": "Sales and CS calls", "recordings": "Surveys and feedback",
+              "code": "Code repositories (to explain product events)"}
 
 
 def catalog() -> list[dict]:
@@ -109,11 +112,19 @@ def dialect_of(rec: dict) -> str:
 
 
 def list_all() -> list[dict]:
-    return appdb.get_all(appdb.connectors, order=appdb.connectors.c.created_at)
+    """The connectors of the organization in scope. None in scope means none."""
+    org = tenancy.current()
+    return appdb.get_all(appdb.connectors, order=appdb.connectors.c.created_at, org_id=org) if org else []
 
 
 def get(cid: str) -> dict | None:
-    return appdb.get_one(appdb.connectors, id=cid)
+    """None for another organization's connector, exactly as for one that does not exist."""
+    rec = appdb.get_one(appdb.connectors, id=cid)
+    return rec if rec and tenancy.current() and rec["org_id"] == tenancy.current() else None
+
+
+def _primary_key(category: str) -> str:
+    return f"primary_{category}:{tenancy.current()}"
 
 
 def instance(rec: dict) -> Connector:
@@ -126,6 +137,8 @@ def is_synthetic(rec: dict) -> bool:
     """Synthetic data may be used with a cloud model without approval (FR-S8)."""
     if rec["kind"] == "demo_warehouse":
         return settings.data_database_url.startswith("sqlite")
+    if rec["kind"] == "acme_demo":
+        return True
     if rec["kind"] == "granola":
         return not json.loads(security.decrypt(rec.get("secret_enc")) or "{}").get("api_key")
     return False
@@ -152,7 +165,7 @@ def primary(category: str, *, only_usable: bool = True) -> dict | None:
     others in creation order. Returns the first usable one. With only_usable=False and nothing usable, falls
     back to an enabled one, then any, so the caller can explain why it cannot be used."""
     cands = [r for r in list_all() if REGISTRY.get(r["kind"]) and REGISTRY[r["kind"]].category == category]
-    pref = appdb.get_setting(f"primary_{category}")
+    pref = appdb.get_setting(_primary_key(category))
     cands.sort(key=lambda r: r["id"] != pref)       # stable: the preferred one first, creation order otherwise
     for rec in cands:
         if usable(rec)[0]:
@@ -167,7 +180,7 @@ def set_primary(cid: str) -> dict:
     if not rec or not REGISTRY.get(rec["kind"]):
         raise ConnectorError("Connector not found.")
     cat = REGISTRY[rec["kind"]].category
-    appdb.set_setting(f"primary_{cat}", cid)
+    appdb.set_setting(_primary_key(cat), cid)
     return rec
 
 
@@ -188,12 +201,16 @@ def create(kind: str, name: str, values: dict, access_mode: str, user: dict | No
     cfg = REGISTRY[kind].clean(cfg)
     _validate_required(kind, cfg, sec)
     cid = appdb.new_id()
+    org = tenancy.require()
     with appdb.engine().begin() as c:
         c.execute(insert(appdb.connectors).values(
-            id=cid, kind=kind, name=name, config_json=json.dumps(cfg), enabled=True,
+            id=cid, org_id=org, kind=kind, name=name, config_json=json.dumps(cfg), enabled=True,
             secret_enc=security.encrypt(json.dumps(sec)) if sec else None,
             access_mode=_check_mode(kind, access_mode or "manual"), cloud_approved=False, exposure_json="{}",
             created_at=datetime.now(timezone.utc), created_by=(user or {}).get("email")))
+    if REGISTRY[kind].share_all_on_create:
+        schema = instance(get(cid)).schema()
+        set_exposure(cid, {t: [c["name"] for c in cols] for t, cols in schema.items()})
     return get(cid)
 
 
@@ -380,22 +397,25 @@ def base_ident_ok(name: str) -> bool:
 
 
 def ensure_builtin() -> None:
-    """Create the demo warehouse connector once, with everything exposed (it is synthetic)."""
+    """Give the organization in scope the demo warehouse, once, with everything exposed (it is synthetic).
+    The platform's own Granola key is only ever attached to the default organization."""
+    org = tenancy.require()
+    platform_key = settings.granola_api_key if org == appdb.get_setting("default_org") else ""
     if any(r["kind"] == "demo_warehouse" for r in list_all()):
         return
     from .. import db
     sch = db.reflect_schema()
     with appdb.engine().begin() as c:
         c.execute(insert(appdb.connectors).values(
-            id=appdb.new_id(), kind="demo_warehouse", name="NovaCart demo warehouse", config_json="{}", enabled=True,
+            id=appdb.new_id(), org_id=org, kind="demo_warehouse", name="NovaCart demo warehouse", config_json="{}", enabled=True,
             access_mode="manual", cloud_approved=True,
             exposure_json=json.dumps({t: [col["name"] for col in cols] for t, cols in sch.items()}),
             created_at=datetime.now(timezone.utc), created_by="system"))
     if not any(r["kind"] == "granola" for r in list_all()):
         with appdb.engine().begin() as c:
             c.execute(insert(appdb.connectors).values(
-                id=appdb.new_id(), kind="granola", name="Granola (sales and CS calls)",
+                id=appdb.new_id(), org_id=org, kind="granola", name="Granola (sales and CS calls)",
                 config_json=json.dumps({"base_url": "https://public-api.granola.ai/v1"}),
-                secret_enc=security.encrypt(json.dumps({"api_key": settings.granola_api_key})) if settings.granola_api_key else None,
+                secret_enc=security.encrypt(json.dumps({"api_key": platform_key})) if platform_key else None,
                 enabled=True, access_mode="manual", cloud_approved=False, exposure_json="{}",
                 created_at=datetime.now(timezone.utc), created_by="system"))

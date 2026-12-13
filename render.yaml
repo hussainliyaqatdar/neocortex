@@ -19,6 +19,18 @@ services:
         sync: false
       - key: ADMIN_PASSWORD
         sync: false
+      # First account of NeoCortex's own team, for the internal panel at /internal. Use a different address from
+      # ADMIN_EMAIL. Without a password, use "Forgot password?" on the sign-in screen (needs email set up).
+      - key: INTERNAL_ADMIN_EMAIL
+        sync: false
+      - key: INTERNAL_ADMIN_PASSWORD
+        sync: false
+      # Email for invitations and password resets. The free plan blocks SMTP ports, so use Resend's API.
+      # MAIL_FROM must use a domain verified in Resend.
+      - key: RESEND_API_KEY
+        sync: false
+      - key: MAIL_FROM
+        sync: false
       - key: MAX_RUNS_PER_DAY
         value: "30"
       - key: LLM_MODEL

@@ -3,6 +3,7 @@ run is saved to the app database, so history survives restarts and redeploys (wi
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 import uuid
@@ -16,6 +17,18 @@ from sqlalchemy import insert, select, update
 from . import appdb
 
 
+COST_IN = float(os.getenv("COST_IN_PER_M", "1.5"))    # USD per million input tokens (standard-rate assumption)
+COST_OUT = float(os.getenv("COST_OUT_PER_M", "7.5"))  # USD per million output tokens
+
+
+def cost_usd(run) -> float | None:
+    """Estimated model cost of one analysis. None for scripted demo runs, which cost nothing."""
+    if run.llm_mode != "live":
+        return None
+    u = run.usage
+    return round((u["input_tokens"] * COST_IN + u["output_tokens"] * COST_OUT) / 1e6, 4)
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -26,6 +39,10 @@ class Run:
     hypothesis: str
     role: str
     user_id: str | None = None
+    org_id: str | None = None
+    share_content: bool = True     # False when a source in this run is not approved for the cloud
+    synthetic: bool = True         # read the synthetic demo warehouse, so there is a known answer to check against
+    prompt_versions: dict = field(default_factory=dict)   # edited prompts in use. Empty means all built-in.
     created_at: str = field(default_factory=now_iso)
     status: str = "queued"  # queued, running, done, failed
     llm_mode: str = "fake"
@@ -61,7 +78,8 @@ class Run:
             "status": self.status, "llm_mode": self.llm_mode, "model": self.model, "spec": self.spec,
             "findings": self.findings, "report": self.report, "verification": self.verification,
             "usage": self.usage, "trace_url": self.trace_url, "error": self.error, "elapsed_s": self.elapsed_s,
-            "queries": self.queries,
+            "queries": self.queries, "org_id": self.org_id, "share_content": self.share_content,
+            "synthetic": self.synthetic, "prompt_versions": self.prompt_versions,
         }
         if include_events:
             d["events"] = self.events
@@ -73,8 +91,8 @@ class RunStore:
         self._runs: dict[str, Run] = {}
         self._lock = threading.Lock()
 
-    def create(self, hypothesis: str, role: str, user_id: str | None = None) -> Run:
-        run = Run(id=uuid.uuid4().hex[:10], hypothesis=hypothesis, role=role, user_id=user_id)
+    def create(self, hypothesis: str, role: str, user_id: str | None = None, org_id: str | None = None) -> Run:
+        run = Run(id=uuid.uuid4().hex[:10], hypothesis=hypothesis, role=role, user_id=user_id, org_id=org_id)
         with self._lock:
             self._runs[run.id] = run
         self.persist(run)
@@ -83,9 +101,10 @@ class RunStore:
     def get(self, run_id: str) -> Run | None:
         return self._runs.get(run_id)
 
-    def list(self, user_id: str | None = None) -> list[Run]:
-        """user_id=None returns every run (admin view)."""
-        runs = [r for r in self._runs.values() if user_id is None or r.user_id == user_id]
+    def list(self, user_id: str | None = None, *, org_id: str | None = None) -> list[Run]:
+        """user_id=None returns every user's runs. org_id=None spans organizations (internal panel only)."""
+        runs = [r for r in list(self._runs.values())
+                if (user_id is None or r.user_id == user_id) and (org_id is None or r.org_id == org_id)]
         return sorted(runs, key=lambda r: r.created_at, reverse=True)
 
     def runs_today(self) -> int:
@@ -100,7 +119,7 @@ class RunStore:
                     status=run.status, hypothesis=run.hypothesis, data_json=data)).rowcount
                 if not n:
                     c.execute(insert(appdb.runs_table).values(
-                        id=run.id, user_id=run.user_id, created_at=run.created_at, status=run.status,
+                        id=run.id, user_id=run.user_id, org_id=run.org_id, created_at=run.created_at, status=run.status,
                         hypothesis=run.hypothesis, data_json=data))
         except Exception:  # noqa: BLE001 - history is best effort
             pass
@@ -116,7 +135,9 @@ class RunStore:
                       model=d.get("model", ""), events=d.get("events", []), queries=d.get("queries", {}),
                       spec=d.get("spec"), findings=d.get("findings", []), report=d.get("report"),
                       verification=d.get("verification"), usage=d.get("usage", run_usage()), trace_url=d.get("trace_url"),
-                      error=d.get("error"), elapsed_s=d.get("elapsed_s"))
+                      error=d.get("error"), elapsed_s=d.get("elapsed_s"), org_id=r.org_id,
+                      share_content=d.get("share_content", True), synthetic=d.get("synthetic", True),
+                      prompt_versions=d.get("prompt_versions") or {})
             if run.status in ("queued", "running"):
                 run.status, run.error = "failed", "The server restarted while this run was in progress."
             self._runs[run.id] = run

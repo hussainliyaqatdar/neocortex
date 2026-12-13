@@ -172,14 +172,41 @@ class Snowflake(OAuthConnector):
                 out[t] = cat[sch][t]
         return dict(sorted(out.items()))
 
+    def quote_name(self, name: str) -> str:
+        upper = name.upper()
+        if not _UNQUOTED.match(upper):
+            raise ConnectorError(f"Cannot address the name '{name}'.")
+        return f'"{upper}"'
+
     def sample(self, schema, table, columns, limit, timeout_s, db_role=None):
-        def quote(name: str) -> str:
-            upper = name.upper()
-            if not _UNQUOTED.match(upper):
-                raise ConnectorError(f"Cannot address the name '{name}'.")
-            return f'"{upper}"'
+        quote = self.quote_name
         sql = f"SELECT {', '.join(map(quote, columns))} FROM {quote(schema)}.{quote(table)} LIMIT {int(limit)}"
         return self.query(sql, limit, timeout_s)
+
+    def constraints(self) -> dict:
+        database = str(self.config.get("database") or "")
+        if not _NAME.match(database):
+            return {"primary_keys": {}, "foreign_keys": []}
+
+        def show(what: str) -> list[dict]:
+            try:
+                res = self._execute(f"SHOW {what} IN DATABASE {database}", CATALOG_ROWS, 60)
+            except ConnectorError:
+                return []
+            names = [str(t.get("name", "")).lower() for t in res["types"]]
+            return [dict(zip(names, r)) for r in res["rows"]]
+
+        pks: dict[tuple[str, str], list] = {}
+        for r in sorted(show("PRIMARY KEYS"), key=lambda r: int(r.get("key_sequence") or 0)):
+            pks.setdefault((r["schema_name"].lower(), r["table_name"].lower()), []).append(r["column_name"].lower())
+        fks: dict[tuple, dict] = {}
+        for r in sorted(show("IMPORTED KEYS"), key=lambda r: int(r.get("key_sequence") or 0)):
+            fk = fks.setdefault((r["fk_schema_name"], r["fk_table_name"], r["fk_name"]), {
+                "from": (r["fk_schema_name"].lower(), r["fk_table_name"].lower()), "columns": [],
+                "to": (r["pk_schema_name"].lower(), r["pk_table_name"].lower()), "to_columns": []})
+            fk["columns"].append(r["fk_column_name"].lower())
+            fk["to_columns"].append(r["pk_column_name"].lower())
+        return {"primary_keys": pks, "foreign_keys": list(fks.values())}
 
 
 def _value(v, column: dict):

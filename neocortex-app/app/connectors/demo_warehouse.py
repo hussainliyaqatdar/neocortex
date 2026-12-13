@@ -33,5 +33,19 @@ class DemoWarehouse(Connector):
     def home_schema(self) -> str:
         return "public" if settings.data_dialect == "postgres" else "main"
 
+    def constraints(self) -> dict:
+        from sqlalchemy import inspect
+        insp, home = inspect(db.write_engine()), self.home_schema()
+        pks, fks = {}, []
+        for t in insp.get_table_names():
+            cols = insp.get_pk_constraint(t).get("constrained_columns") or []
+            if cols:
+                pks[(home, t)] = list(cols)
+            for fk in insp.get_foreign_keys(t):
+                fks.append({"from": (home, t), "columns": list(fk["constrained_columns"]),
+                            "to": (fk.get("referred_schema") or home, fk["referred_table"]),
+                            "to_columns": list(fk["referred_columns"])})
+        return {"primary_keys": pks, "foreign_keys": fks}
+
     def query(self, guarded_sql, max_rows, timeout_s, db_role=None):
         return db.run_readonly(guarded_sql, max_rows, timeout_s)

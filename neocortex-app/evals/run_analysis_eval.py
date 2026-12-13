@@ -4,8 +4,10 @@
     python -m evals.run_analysis_eval --langfuse   # also upserts the dataset and records a Langfuse experiment
 
 It always uses the synthetic demo warehouse and the fixture call notes in a throwaway app database, so it
-never touches your users, connectors or history. With GEMINI_API_KEY set it uses the real model and costs
-money (roughly 25 model calls per case). Without a key it uses the scripted model, which only checks plumbing."""
+never touches your users, connectors or history. It does read one thing from your app database: the agent
+prompts in use, so an edit made in the internal panel is what gets scored (--built-in-prompts skips this).
+With GEMINI_API_KEY set it uses the real model and costs money (roughly 25 model calls per case). Without a key
+it uses the scripted model, which only checks plumbing."""
 from __future__ import annotations
 
 import argparse
@@ -27,13 +29,47 @@ DATASET = "neocortex-analysis-v0"
 NUMERIC_GATE = 0.95      # PRD exit gate for phase 3: seeded-data numeric accuracy
 
 
+def _saved_prompts() -> list[dict]:
+    """The prompts in use in the configured app database. Read before the settings point at the throwaway one."""
+    from sqlalchemy import create_engine, inspect, text
+    url = os.getenv("APP_DATABASE_URL") or ""
+    if not url:
+        local = HERE.parent / "data" / "app.db"
+        if not local.exists():
+            return []
+        url = f"sqlite:///{local.as_posix()}"
+    url = url.replace("postgres://", "postgresql://", 1).replace("postgresql://", "postgresql+psycopg://", 1)
+    engine = create_engine(url)
+    try:
+        if not inspect(engine).has_table("prompt_versions"):
+            return []
+        with engine.connect() as c:
+            rows = c.execute(text("SELECT key, version, body, note FROM prompt_versions WHERE active"))
+            return [dict(r) for r in rows.mappings()]
+    finally:
+        engine.dispose()
+
+
+def _use_prompts(rows: list[dict]) -> None:
+    from datetime import datetime, timezone
+
+    from sqlalchemy import insert
+
+    from app import appdb
+    with appdb.engine().begin() as c:
+        for r in rows:
+            c.execute(insert(appdb.prompt_versions).values(**r, active=True, created_by="eval",
+                                                           created_at=datetime.now(timezone.utc)))
+
+
 def _setup(use_langfuse: bool) -> None:
     """Environment first: the app reads its settings on import."""
     load_dotenv(HERE.parent / ".env")
     tmp = Path(tempfile.mkdtemp(prefix="nc_eval_"))
     os.environ.update({"APP_DATABASE_URL": f"sqlite:///{(tmp / 'app.db').as_posix()}", "DATA_DATABASE_URL": "",
                        "DATABASE_URL": "", "GRANOLA_API_KEY": "", "DEMO_USERS": "", "ADMIN_EMAIL": "",
-                       "ADMIN_PASSWORD": "", "DEMO_PACE_S": "0"})
+                       "ADMIN_PASSWORD": "", "INTERNAL_ADMIN_EMAIL": "", "INTERNAL_ADMIN_PASSWORD": "",
+                       "RESEND_API_KEY": "", "SMTP_HOST": "", "DEMO_PACE_S": "0"})
     if not use_langfuse:
         os.environ.update({"LANGFUSE_PUBLIC_KEY": "", "LANGFUSE_SECRET_KEY": ""})
 
@@ -57,15 +93,17 @@ def _serve():
 
 
 async def analyse(case: dict) -> dict:
-    from app import policy, scorers, spike
+    from app import orgs, policy, scorers, spike, tenancy
     from app.pipeline import execute_run
     from app.runs import store
     user = {"id": "eval-pm", "email": "eval@neocortex.invalid", "name": "Eval PM", "role": "pm",
+            "org_id": orgs.default_id(),
             "policy_json": json.dumps({"sources": case.get("access") or {}}), "identities_json": "{}"}
-    run = store.create(case["input"], "pm", user["id"])
+    run = store.create(case["input"], "pm", user["id"], user["org_id"])
     t = time.time()
     await execute_run(run, user)
-    role = policy.effective(user)
+    with tenancy.use(user["org_id"]):
+        role = policy.effective(user)      # what this person may see in their organization
     out = {"status": run.status, "error": run.error, "report": run.report, "seconds": round(time.time() - t, 1),
            "tokens": run.usage["input_tokens"] + run.usage["output_tokens"], "requests": run.usage["requests"]}
     if run.status == "done":
@@ -152,15 +190,21 @@ async def _local(cases: list[dict]) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--langfuse", action="store_true", help="record the dataset and experiment in Langfuse")
+    parser.add_argument("--built-in-prompts", action="store_true", help="ignore prompts edited in the internal panel")
     args = parser.parse_args()
+    load_dotenv(HERE.parent / ".env")
+    saved = [] if args.built_in_prompts else _saved_prompts()
     _setup(args.langfuse)
     sys.path.insert(0, str(HERE.parent))
     cases = yaml.safe_load((HERE / "analysis_cases.yaml").read_text(encoding="utf-8"))
 
     from app.config import settings
-    print(f"Model: {settings.llm_model if settings.llm_mode == 'live' else 'scripted demo model'} | {len(cases)} cases\n")
+    edited = ", ".join(f"{r['key']} v{r['version']}" for r in saved) or "built-in"
+    print(f"Model: {settings.llm_model if settings.llm_mode == 'live' else 'scripted demo model'} | "
+          f"prompts: {edited} | {len(cases)} cases\n")
     server = _serve()                     # starting the app also seeds the demo data and the dictionary
     try:
+        _use_prompts(saved)
         if args.langfuse:
             _langfuse_experiment(cases)
             return 0

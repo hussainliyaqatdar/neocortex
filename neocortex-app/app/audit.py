@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import desc, func, insert, select
 
-from . import appdb
+from . import appdb, tenancy
 from .appdb import audit_log as T
 
 AGENT_ID = "neocortex-analyst"
@@ -22,35 +22,49 @@ _lock = threading.Lock()
 GENESIS = "0" * 64
 
 
-def _digest(prev: str, ts: str, actor_type: str, user_id, user_email, agent_id, action, resource, decision, detail: str) -> str:
+def _digest(prev: str, ts: str, actor_type: str, user_id, user_email, agent_id, action, resource, decision, detail: str,
+            org_id=None) -> str:
     payload = "|".join(str(x) for x in (prev, ts, actor_type, user_id or "", user_email or "", agent_id or "",
                                          action, resource or "", decision, detail))
+    if org_id:                          # entries written before organizations existed keep their original hash
+        payload += "|" + org_id
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def record(action: str, *, user: dict | None = None, actor_type: str = "user", agent: bool = False,
-           resource: str = "", decision: str = "info", **detail) -> None:
-    """Never raises: an audit failure must not take the app down, but it is logged loudly."""
+           resource: str = "", decision: str = "info", org_id: str | None = None, **detail) -> None:
+    """Never raises: an audit failure must not take the app down, but it is logged loudly.
+    The entry belongs to org_id, else the actor's organization, else the one in scope. Platform actions have none."""
     try:
         ts = datetime.now(timezone.utc).replace(microsecond=0)
         d = json.dumps(detail, default=str, sort_keys=True)[:4000]
         uid, email = (user or {}).get("id"), (user or {}).get("email")
+        org = org_id or (user or {}).get("org_id") or tenancy.current()
         agent_id = AGENT_ID if agent else None
         if agent:
             actor_type = "agent"
         with _lock, appdb.engine().begin() as c:
             last = c.execute(select(T.c.hash).order_by(desc(T.c.seq)).limit(1)).scalar()
             prev = last or GENESIS
-            h = _digest(prev, ts.isoformat(), actor_type, uid, email, agent_id, action, resource, decision, d)
+            h = _digest(prev, ts.isoformat(), actor_type, uid, email, agent_id, action, resource, decision, d, org)
             c.execute(insert(T).values(ts=ts, actor_type=actor_type, user_id=uid, user_email=email, agent_id=agent_id,
                                        action=action, resource=resource[:200], decision=decision, detail_json=d,
-                                       prev_hash=prev, hash=h))
+                                       prev_hash=prev, hash=h, org_id=org))
     except Exception as e:  # noqa: BLE001
         import logging
         logging.getLogger("neocortex.audit").error("AUDIT WRITE FAILED for %s: %s", action, e)
 
 
+def _in_org(org: str):
+    """An organization's own entries. The default one also owns what was written before organizations existed."""
+    own = T.c.org_id == org
+    if org == appdb.get_setting("default_org"):
+        own = own | (T.c.org_id.is_(None) & (T.c.seq <= int(appdb.get_setting("audit_legacy_seq", "0") or 0)))
+    return own
+
+
 def _filtered(q, user=None, action=None, decision=None, since=None, until=None, text=None):
+    q = q.where(_in_org(tenancy.require()))
     if user:
         q = q.where(T.c.user_email.ilike(f"%{user}%"))
     if action:
@@ -107,7 +121,7 @@ def verify() -> dict:
     for r in rows:
         ts = r.ts.replace(tzinfo=timezone.utc) if r.ts.tzinfo is None else r.ts.astimezone(timezone.utc)
         expect = _digest(prev, ts.isoformat(), r.actor_type, r.user_id, r.user_email, r.agent_id, r.action,
-                         r.resource, r.decision, r.detail_json)
+                         r.resource, r.decision, r.detail_json, r.org_id)
         if r.prev_hash != prev or r.hash != expect:
             return {"ok": False, "checked": len(rows), "broken_at": r.seq}
         prev = r.hash

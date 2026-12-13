@@ -180,7 +180,6 @@ function finish(t, d) {
       <div class="ss"><span class="pill ${VKIND[r.verdict] || 'gray'}">${esc(r.verdict)}</span> <span class="pill ${CKIND[r.confidence] || 'gray'}">${esc(r.confidence)} confidence</span> &nbsp;${v.verified}/${v.total_claims} numbers verified</div></div>
       <span class="go">Open &#8250;</span></button>
     <div class="meta">${CAN_EXPORT() ? '<button data-copy>Copy report</button><button data-dl>Download .md</button>' : ''}
-      ${d.trace_url ? `<a href="${esc(d.trace_url)}" target="_blank" rel="noopener">View trace</a>` : ''}
       <span>${d.usage.requests} model calls${d.cost_usd_est != null ? ', est. $' + d.cost_usd_est : ''}</span></div>`;
   ans.querySelector('[data-open]').onclick = () => openDrawer(t.id, 'report');
   if (CAN_EXPORT()) {
@@ -217,7 +216,6 @@ function renderDrawer(focusId) {
   dr.querySelectorAll('.cite').forEach(b => b.onclick = () => { drawer.tab = 'evidence'; renderDrawer(b.dataset.q); });
   dr.querySelectorAll('.ev-h').forEach(h => h.onclick = () => h.parentElement.classList.toggle('open'));
   const trail = dr.querySelector('#trail'); if (trail) loadTrail(d.id, trail);
-  const sb = dr.querySelector('#scorebtn'); if (sb) sb.onclick = () => ground(d, dr.querySelector('#scorebox'));
   if (focusId) { const it = dr.querySelector(`[data-ev="${CSS.escape(focusId)}"]`); if (it) { it.classList.add('open', 'hl'); it.scrollIntoView({ block: 'start' }); } }
 }
 
@@ -286,17 +284,8 @@ function auditTab(d) {
     ${(v.unverified || []).map(b => `<div class="gapnote">${esc(b.text)}: ${esc(b.problem)}</div>`).join('')}
     <h2>Run details</h2><table class="t"><tr><th>Model</th><td>${esc(d.model)} (${esc(d.llm_mode)})</td></tr><tr><th>Access profile</th><td>${esc(d.role)}</td></tr>
       <tr><th>Model calls</th><td>${u.requests}</td></tr><tr><th>Tokens</th><td>${fmt(u.input_tokens)} in, ${fmt(u.output_tokens)} out</td></tr>
-      ${d.cost_usd_est != null ? `<tr><th>Est. cost</th><td>$${d.cost_usd_est}</td></tr>` : ''}<tr><th>Duration</th><td>${d.elapsed_s}s</td></tr>
-      <tr><th>Trace</th><td>${d.trace_url ? `<a href="${esc(d.trace_url)}" target="_blank" rel="noopener">Open in Langfuse</a>` : 'Not configured'}</td></tr></table>
-    <h2>Check against ground truth</h2><p class="mut">The demo data was built with a known answer. This compares the agent's numbers to it.</p>
-    <button class="btn" id="scorebtn">Run check</button><div id="scorebox" style="margin-top:10px"></div></div>`;
+      ${d.cost_usd_est != null ? `<tr><th>Est. cost</th><td>$${d.cost_usd_est}</td></tr>` : ''}<tr><th>Duration</th><td>${d.elapsed_s}s</td></tr></table></div>`;
 }
-async function ground(d, box) {
-  const { score } = await api(`/api/runs/${d.id}/score`);
-  box.innerHTML = !score ? '<span class="pill gray">Not scorable (this run has no sizing)</span>' :
-    `<table class="t"><tr><th>Metric</th><th>Agent</th><th>Truth</th><th></th></tr>${score.rows.map(x => `<tr><td>${esc(x.metric)}</td><td>${fmt(x.got)}</td><td>${fmt(x.truth)}</td><td><span class="pill ${x.ok ? 'ok' : 'bad'}">${x.ok ? 'match' : 'off'}</span></td></tr>`).join('')}</table><p class="mut">${esc(score.tolerance_note)}</p>`;
-}
-
 /* ------------------------------------------------------------ export (checked and logged on the server) */
 const CAN_EXPORT = () => CFG.user.permissions.includes('export') && ME.actions.export;
 async function reportText(d) {
