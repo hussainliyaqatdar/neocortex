@@ -33,7 +33,7 @@ button{font:inherit;color:inherit;cursor:pointer;background:none;border:0}
 
 /* ---------- side rail ---------- */
 .side{grid-column:1;background:var(--rail);border-right:1px solid var(--line);display:flex;flex-direction:column;min-width:0;overflow:hidden;padding:16px 12px 12px}
-.side .brand{display:flex;align-items:center;gap:9px;padding:2px 8px 16px;font-family:var(--serif);font-weight:600;font-size:18px;letter-spacing:-.1px}.side .brand b,.authcard .brand b{color:var(--ink)}
+.brand{display:flex;align-items:center;gap:9px;font-family:var(--serif);font-weight:600;font-size:18px;letter-spacing:-.1px}.side .brand{padding:2px 8px 16px}.brand b{color:var(--ink)}
 .brand{color:var(--accent)}.brand .mark{flex:none;display:block}
 .brand b{font-weight:600}.brand b span{color:var(--accent)}
 .nav{display:flex;flex-direction:column;gap:1px}
