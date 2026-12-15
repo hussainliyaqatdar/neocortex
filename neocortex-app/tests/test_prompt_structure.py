@@ -59,6 +59,16 @@ def test_what_the_code_relies_on_is_still_in_the_prompts():
     assert "save(" in p["code_rules"].default and "submit_findings" in p["specialist_rules"].default
 
 
+@pytest.mark.parametrize("key", list(prompts.PROMPTS))
+def test_no_prompt_looks_like_an_attack_to_the_hosts_firewall(key):
+    """The host's web firewall answers 403 to a request body that looks like SQL injection or script injection, before
+    the app sees it. A built-in prompt with such text could not be saved again in the internal panel (found live)."""
+    text = prompts.PROMPTS[key].default.lower()
+    for pattern in (r";\s*(drop|delete|truncate|alter|insert|update)\s+(table|from|into)", r"\bunion\s+select\b",
+                    r"\bor\s+1\s*=\s*1\b", r"--\s*$", r"<script", r"javascript:", r"\.\./", r"\bxp_cmdshell\b"):
+        assert not re.search(pattern, text, flags=re.MULTILINE), f"{key} contains text matching {pattern}"
+
+
 def test_a_specialist_gets_its_own_text_then_the_shared_rules():
     snap = prompts.Snapshot({})
     text = snap.text("transactions") + snap.text("specialist_rules") + snap.text("code_rules", dialect="sqlite")
