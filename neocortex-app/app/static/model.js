@@ -1,6 +1,6 @@
 /* The Data model page: what NeoCortex inferred from a warehouse and its instrumentation code.
    Loaded after admin.js. All dynamic text goes through esc() before it is placed into HTML. */
-PAGES.splice(PAGES.findIndex(p => p[0] === 'dictionary'), 0, ['model', 'Data model', 'edit_dictionary', '&#9901;']);
+PAGES.splice(PAGES.findIndex(p => p[0] === 'dictionary') + 1, 0, ['model', 'Data model', 'edit_dictionary', 'network']);
 
 let DM = null;       // { info, wid, data, tab, filter }
 let DM_TIMER = null;

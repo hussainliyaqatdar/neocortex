@@ -14,7 +14,7 @@ function closeDrawer(force) {
   GUARD = null; GUARD_AT = 0; $('#app').classList.remove('drawer-open');
 }
 function frame(title, sub, tabs, tab, body) {
-  return `<div class="d-hd"><div class="dt"><b>${esc(title)}</b><span>${sub}</span></div><button class="iconbtn" data-act="close" title="Close">&#10005;</button></div>
+  return `<div class="d-hd"><div class="dt"><b>${esc(title)}</b><span>${sub}</span></div><button class="iconbtn" data-act="close" title="Close" aria-label="Close">${ico('close')}</button></div>
     ${tabs.length ? `<div class="d-tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${esc(l)}</button>`).join('')}</div>` : ''}
     <div class="d-bd">${body}</div>`;
 }

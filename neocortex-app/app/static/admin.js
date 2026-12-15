@@ -1,11 +1,11 @@
-// NeoCortex Admin. Same shell as the Ask page. All dynamic text goes through esc() before it is placed into HTML.
+// NeoCortex Admin. Same shell as the Analysis page. All dynamic text goes through esc() before it is placed into HTML.
 let CFG, PERMS;
+// The order here is the order in the side rail. model.js adds Data model after Data dictionaries.
 const PAGES = [
-  ['connectors', 'Connectors', 'manage_connectors', '&#9741;'],
-  ['users', 'Users and access', 'manage_users', '&#9786;'],
-  ['roles', 'Roles', 'manage_users', '&#9873;'],
-  ['dictionary', 'Data dictionary', 'edit_dictionary', '&#9638;'],
-  ['metrics', 'Metric definitions', 'edit_dictionary', '&#8721;'],
+  ['connectors', 'Connections', 'manage_connectors', 'plug'],
+  ['dictionary', 'Data dictionaries', 'edit_dictionary', 'book'],
+  ['metrics', 'Metric definitions', 'edit_dictionary', 'sigma'],
+  ['users', 'Users and access', 'manage_users', 'users'],
 ];
 const ROUTES = {};
 
@@ -16,10 +16,10 @@ const ROUTES = {};
   PERMS = new Set(CFG.user.permissions);
   const allowed = PAGES.filter(p => PERMS.has(p[2]));
   if (!allowed.length) {
-    $('#page').innerHTML = `<div class="panel" style="margin-top:40px"><h2>No settings for your account</h2><p class="mut">Your account (${esc(CFG.user.role_label)}) cannot change any settings. <a href="/">Back to Ask</a></p></div>`;
+    $('#page').innerHTML = `<div class="panel" style="margin-top:40px"><h2>No settings for your account</h2><p class="mut">Your account (${esc(CFG.user.role_label)}) cannot change any settings. <a href="/">Back to Analysis</a></p></div>`;
     return;
   }
-  $('#adminnav').insertAdjacentHTML('beforeend', allowed.map(p => `<a href="#${p[0]}" data-page="${p[0]}"><span class="ico">${p[3]}</span>${esc(p[1])}</a>`).join(''));
+  $('#adminnav').insertAdjacentHTML('beforeend', allowed.map(p => `<a href="#${p[0]}" data-page="${p[0]}"><span class="ico">${ico(p[3])}</span>${esc(p[1])}</a>`).join(''));
   document.addEventListener('keydown', e => e.key === 'Escape' && closeDrawer());
   $('#scrim').onclick = () => closeDrawer();
   window.onhashchange = route;
@@ -27,11 +27,12 @@ const ROUTES = {};
 })();
 
 function route() {
+  if (location.hash === '#roles') { location.hash = '#users'; return; }   // Roles used to be a page. It is a dialog on Users and access now.
   const allowed = PAGES.filter(p => PERMS.has(p[2]));
   const name = (location.hash.slice(1) || allowed[0][0]);
   const pg = allowed.find(p => p[0] === name) || allowed[0];
   $$('#adminnav a[data-page]').forEach(a => a.classList.toggle('on', a.dataset.page === pg[0]));
-  $('#ttl').textContent = pg[1];
+  $('#ttl').textContent = 'Settings'; document.title = 'NeoCortex: ' + pg[1];   // the page heading below already names the page
   $('#app').classList.remove('side-show');
   closeDrawer(true);
   $('#page').innerHTML = '<p class="mut">Loading…</p>';
@@ -79,14 +80,16 @@ function oauthReturn() {
 
 ROUTES.connectors = async () => {
   await loadConnectors();
+  // Connector problems (for example "Product analytics unavailable: connector is not connected.") belong here, where they can be fixed.
+  const issues = await api('/api/me').then(m => m.notes || []).catch(() => []);
   const groups = {};
   CONN.list.forEach(c => (groups[c.category] ||= []).push(c));
   const rows = Object.entries(groups).map(([cat, items]) => `<div class="tblwrap"><div class="cap">${esc(CONN.categories[cat] || cat)}</div><table class="dt">
     ${items.map(c => `<tr class="click" data-id="${esc(c.id)}"><td><b>${esc(c.name)}</b><div class="sub2">${esc(c.label)}${c.backing ? ' &middot; ' + esc(c.backing) : ''}</div></td>
       <td>${connStatus(c)}${connFlags(c)}</td><td class="sub2">${connSummary(c)}</td></tr>`).join('')}</table></div>`).join('');
   const planned = CONN.catalog.filter(c => c.status === 'planned');
-  $('#page').innerHTML = head('Connectors', 'Agents can only reach what you connect here, and only the tables and columns you expose. Secrets are encrypted and never shown again.',
-    '<button class="btn primary" id="addc">Add connector</button>') + (rows || '<div class="panel empty">No connectors yet.</div>') +
+  $('#page').innerHTML = head('Connections', 'Agents can only reach what you connect here, and only the tables and columns you expose. Secrets are encrypted and never shown again.',
+    '<button class="btn primary" id="addc">Add connector</button>') + issues.map(n => `<div class="notewarn">${esc(n)}</div>`).join('') + (rows || '<div class="panel empty">No connectors yet.</div>') +
     `<div class="panel"><h2>Planned</h2><p class="mut" style="margin:2px 0 10px">Not built yet.</p><div class="btnrow">${planned.map(p => pill(`${p.label} (wave ${p.wave})`, 'gray')).join(' ')}</div></div>`;
   $('#addc').onclick = openAdd;
   $$('tr.click[data-id]').forEach(r => r.onclick = () => openConn(r.dataset.id, 'settings'));
@@ -289,12 +292,13 @@ const ROLE_LABEL = (k) => (USERS.roles.find(r => r.key === k) || { label: k }).l
 ROUTES.users = async () => {
   USERS = await api('/api/admin/users');
   $('#page').innerHTML = head('Users and access', 'Who can sign in, what role they have, and any limits on top of the role. Policy is checked on every agent tool call.',
-    '<button class="btn primary" id="addu">Invite user</button>') + mailNote(USERS.email_delivery) +
+    '<button class="linkbtn" id="roles-link">' + ico('shield', 14) + 'What can each role do?</button><button class="btn primary" id="addu">Invite user</button>') + mailNote(USERS.email_delivery) +
     `<div class="tblwrap"><table class="dt"><tr><th>User</th><th>Role</th><th>Status</th><th>Last sign-in</th></tr>${USERS.users.map(u => `<tr class="click" data-id="${esc(u.id)}">
       <td><b>${esc(u.name)}</b><div class="sub2">${esc(u.email)}</div></td><td>${esc(u.role_label)}${Object.keys(u.policy).length ? ' ' + pill('Custom access', 'info') : ''}</td>
       <td>${userStatus(u.status)}</td><td class="sub2">${esc(ago(u.last_login_at))}</td></tr>`).join('')}</table></div>
     <div class="note">Sign-in with your company identity (OIDC single sign-on) is planned. Until then, invite people here and they set their own password.</div>`;
   $('#addu').onclick = addUser;
+  $('#roles-link').onclick = openRoles;
   $$('tr.click[data-id]').forEach(r => r.onclick = () => openUser(r.dataset.id, 'profile'));
 };
 
@@ -351,7 +355,7 @@ function accessTab(u, body, save) {
     body.innerHTML = `<p class="mut" style="margin-top:0">These limits sit on top of the <b>${esc(u.role_label)}</b> role.</p>
       <div class="panel"><h2>Actions</h2>${[['run', 'Run analyses'], ['view', 'View reports'], ['export', 'Export reports']].map(([k, l]) => row('actions', k, l)).join('')}</div>
       <div class="panel"><h2>Sources</h2>${SOURCE_LABELS.map(([k, l]) => row('sources', k, l)).join('')}</div>
-      <div class="note">Table and column access is not set here. Your database admin controls it through the privileges of the credentials set under Connectors.</div>
+      <div class="note">Table and column access is not set here. Your database admin controls it through the privileges of the credentials set under Connections.</div>
       <div class="formerr" id="a-err"></div><div class="btnrow"><button class="btn primary" id="a-save">Save access</button><button class="btn" id="a-reset">Clear overrides</button></div>`;
     $$('.seg button', body).forEach(b => b.onclick = () => {
       const [g, k] = b.parentElement.dataset.key.split('|'), v = b.dataset.v;
@@ -393,16 +397,31 @@ function previewHtml(u, t) {
       : '<div class="panel empty">No tables reachable.</div>'}`;
 }
 
-/* ---------------------------------------------------------------- roles */
-ROUTES.roles = async () => {
-  const d = await api('/api/admin/users');
-  const perms = Object.entries(d.permissions);
-  $('#page').innerHTML = head('Roles', 'What each role can do. Roles are fixed in this version. Use per-user access to narrow further.') +
+/* ---------------------------------------------------------------- roles (a dialog on the Users and access page) */
+function openRoles() {
+  const d = USERS, perms = Object.entries(d.permissions);
+  openModal('Roles', 'What each role can do. Roles are fixed in this version. Use per-user access to narrow further.',
     `<div class="tblwrap"><table class="dt"><tr><th>Permission</th>${d.roles.map(r => `<th>${esc(r.label)}</th>`).join('')}</tr>
       ${perms.map(([k, l]) => `<tr><td>${esc(l)}</td>${d.roles.map(r => `<td>${r.permissions[k] ? '<span class="perm-y">&#10003;</span>' : '<span class="perm-n">&#8211;</span>'}</td>`).join('')}</tr>`).join('')}</table></div>
     <div class="panel"><h2>Data defaults</h2><table class="dt"><tr><th>Role</th><th>Description</th><th>Hidden fields by default</th></tr>${d.roles.map(r => `<tr><td><b>${esc(r.label)}</b></td><td>${esc(r.description)}</td>
-      <td>${Object.entries((r.policy || {}).fields || {}).map(([k, v]) => `<span class="tag">${esc(k)}: ${esc(v)}</span>`).join(' ') || '<span class="sub2">none</span>'}</td></tr>`).join('')}</table></div>`;
-};
+      <td>${Object.entries((r.policy || {}).fields || {}).map(([k, v]) => `<span class="tag">${esc(k)}: ${esc(v)}</span>`).join(' ') || '<span class="sub2">none</span>'}</td></tr>`).join('')}</table></div>`);
+}
+/* A centred dialog. Escape, the close button and a click outside all close it, and focus goes back to where it was. */
+function openModal(title, sub, body) {
+  const old = document.getElementById('modal');
+  if (old) old.querySelector('[data-x]').click();
+  const back = document.activeElement;
+  const el = document.createElement('div');
+  el.className = 'modal-back'; el.id = 'modal';
+  el.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-t"><div class="m-hd"><div class="dt"><b id="modal-t">${esc(title)}</b><span>${esc(sub)}</span></div>
+    <button class="iconbtn" data-x title="Close" aria-label="Close">${ico('close')}</button></div><div class="m-bd">${body}</div></div>`;
+  document.body.appendChild(el);
+  const close = () => { document.removeEventListener('keydown', onKey, true); el.remove(); if (back && back.focus) back.focus(); };
+  const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  el.onclick = (e) => { if (e.target === el || e.target.closest('[data-x]')) close(); };
+  document.addEventListener('keydown', onKey, true);
+  el.querySelector('[data-x]').focus();
+}
 
 /* ---------------------------------------------------------------- uploads (dictionary and metric documents) */
 const UPLOAD_TYPES = '.pdf,.xlsx,.xls,.pptx,.ppt,.docx,.csv,.tsv,.txt,.md,.yaml,.yml,.json';
@@ -454,7 +473,7 @@ const ddStatus = (t) => t.status === 'Approved' ? pill('Approved', 'ok') : t.sta
 
 ROUTES.dictionary = async () => {
   const w = await api('/api/admin/dictionary/warehouses');
-  if (!w.warehouses.length) { $('#page').innerHTML = head('Data dictionary', 'What the agent is told about your data.') + '<div class="panel empty">No warehouse is connected yet. Add one under Connectors.</div>'; return; }
+  if (!w.warehouses.length) { $('#page').innerHTML = head('Data dictionaries', 'What the agent is told about your data.') + '<div class="panel empty">No warehouse is connected yet. Add one under Connections.</div>'; return; }
   const keep = DD && w.warehouses.find(x => x.id === DD.wid);
   DD = { warehouses: w.warehouses, wid: (keep || w.warehouses.find(x => x.primary) || w.warehouses[0]).id, data: null, schema: keep ? DD.schema : 'all' };
   await ddLoad();
@@ -466,7 +485,7 @@ async function ddLoad(refresh) {
     DD.data = await api(`/api/admin/dictionary/${DD.wid}${refresh ? '?refresh=true' : ''}`);
   } catch (e) {
     DD.data = null;
-    ddShell(`<div class="notebad">${esc(e.message)}</div><p class="mut">Check the connection under Connectors, then refresh.</p>`);
+    ddShell(`<div class="notebad">${esc(e.message)}</div><p class="mut">Check the connection under Connections, then refresh.</p>`);
     return;
   }
   if (!DD.data.schemas.find(s => s.name === DD.schema)) DD.schema = 'all';
@@ -475,7 +494,7 @@ async function ddLoad(refresh) {
 
 function ddShell(inner) {
   const wh = DD.warehouses.find(x => x.id === DD.wid);
-  $('#page').innerHTML = head('Data dictionary', 'Every table in the warehouse. Open one to describe it and choose what agents may read. Only approved tables and columns in scope reach the agent.',
+  $('#page').innerHTML = head('Data dictionaries', 'Every table in the warehouse. Open one to describe it and choose what agents may read. Only approved tables and columns in scope reach the agent.',
     `<button class="btn" id="dd-refresh">Refresh from warehouse</button><button class="btn primary" id="dd-scope">Data scope</button>`) +
     `<div class="toolbar"><label class="fld">Warehouse<select id="dd-wh">${DD.warehouses.map(x => `<option value="${esc(x.id)}" ${x.id === DD.wid ? 'selected' : ''}>${esc(x.name)}${x.primary ? ' (used for analysis)' : ''}${x.enabled ? '' : ' (disabled)'}</option>`).join('')}</select></label>
       ${DD.data ? `<label class="fld">Schema<select id="dd-sch"><option value="all">All schemas</option>${DD.data.schemas.map(s => `<option value="${esc(s.name)}" ${DD.schema === s.name ? 'selected' : ''}>${esc(s.name)}${s.home ? ' (default)' : ''} &middot; ${s.in_scope}/${s.tables} in scope</option>`).join('')}</select></label>` : ''}

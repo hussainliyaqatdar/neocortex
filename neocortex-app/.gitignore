@@ -18,3 +18,5 @@ data/*.db-wal
 data/outbox/
 data/acme_demo.db
 data/acme_demo.building
+# front end source dependencies (the built app in app/static/ask is committed)
+web/node_modules/

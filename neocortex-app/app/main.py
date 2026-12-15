@@ -19,7 +19,7 @@ from sqlalchemy import update
 from . import (accounts, appdb, audit, connectors, db, documents, drafting, exports, fake_llm, granola, intake, internal,
                knowledge, mailer, oauth, ontology, orgs, policy, security, tenancy, tracing)
 from .config import settings
-from .pipeline import execute_run
+from .pipeline import STOPPED, execute_run
 from .redact import redactor
 from .runs import cost_usd, store
 
@@ -36,6 +36,7 @@ EXAMPLES = [
 ]
 
 _tasks: set[asyncio.Task] = set()
+_run_tasks: dict[str, asyncio.Task] = {}      # run id -> the task running it, so a person can stop it
 
 
 # ------------------------------------------------------------------ startup
@@ -394,7 +395,7 @@ async def create_run(body: NewRun, user: dict = Depends(need("run_analysis"))):
     if not ep.actions.get("run"):
         audit.record("run.start", user=user, resource="", decision="deny", reason="run action revoked for this user")
         raise HTTPException(403, "Running analyses is switched off for your account.")
-    if settings.llm_mode == "live" and store.runs_today() >= settings.max_runs_per_day:
+    if settings.llm_mode == "live" and settings.max_runs_per_day > 0 and store.runs_today() >= settings.max_runs_per_day:
         raise HTTPException(429, f"Daily limit of {settings.max_runs_per_day} live runs reached. Try again tomorrow.")
     # input guardrail: nothing is queried and no run is created unless this reads as a product hypothesis
     used = [connectors.get(cid) for cid in (ep.sql_connector_id, ep.calls_connector_id, *ep.app_sources.values()) if cid]
@@ -402,7 +403,7 @@ async def create_run(body: NewRun, user: dict = Depends(need("run_analysis"))):
     if not verdict.accepted:
         audit.record("input.rejected", user=user, resource="", decision="deny", question=redactor.text(h),
                      category=verdict.category, method=verdict.method)
-        raise HTTPException(422, {"code": "not_hypothesis", "message": "This does not sound like a product hypothesis.",
+        raise HTTPException(422, {"code": "not_hypothesis", "message": "This is not a question the data can answer or a hypothesis to test.",
                                   "reason": verdict.reason, "suggestion": verdict.suggestion, "category": verdict.category})
     run = store.create(h, ep.key, user["id"], user["org_id"])
     run.llm_mode = settings.llm_mode
@@ -410,8 +411,34 @@ async def create_run(body: NewRun, user: dict = Depends(need("run_analysis"))):
     audit.record("run.start", user=user, resource=run.id, decision="allow", question=redactor.text(h), role=ep.key)
     task = asyncio.create_task(execute_run(run, user))
     _tasks.add(task)
+    _run_tasks[run.id] = task
     task.add_done_callback(_tasks.discard)
+    task.add_done_callback(lambda t, r=run: _finish_cancelled(t, r))
     return {"id": run.id}
+
+
+def _finish_cancelled(task: asyncio.Task, run) -> None:
+    """A task stopped before it began never reaches the pipeline's own handling, so it is closed out here."""
+    _run_tasks.pop(run.id, None)
+    if task.cancelled() and run.status in ("queued", "running"):
+        run.status, run.error = "failed", STOPPED
+        run.emit("error", message=run.error)
+        run.emit("status", message="Failed", final=True)
+        store.persist(run)
+
+
+@app.post("/api/runs/{run_id}/cancel")
+async def cancel_run(run_id: str, user: dict = Depends(me)):
+    """Stop a running analysis. The person who started it, or an admin, may stop it. Nothing it already queried is undone."""
+    run = _run_or_404(run_id, user)
+    if run.user_id != user["id"] and user["role"] != "admin":
+        raise HTTPException(403, "Only the person who started this analysis can stop it.")
+    task = _run_tasks.get(run.id)
+    if run.status not in ("queued", "running") or task is None:
+        raise HTTPException(409, "This analysis is not running.")
+    audit.record("run.cancel", user=user, resource=run.id, decision="allow")
+    task.cancel()
+    return {"ok": True}
 
 
 @app.get("/api/runs")
@@ -420,7 +447,8 @@ async def list_runs(scope: str = "mine", user: dict = Depends(me)):
     names = ({u["id"]: u["name"] for u in await asyncio.to_thread(appdb.get_all, appdb.users, org_id=user["org_id"])}
              if everyone else {})
     return [{"id": r.id, "hypothesis": r.hypothesis, "role": r.role, "status": r.status, "created_at": r.created_at,
-             "verdict": (r.report or {}).get("verdict"), "llm_mode": r.llm_mode, "owner": names.get(r.user_id)}
+             "verdict": (r.report or {}).get("verdict"), "llm_mode": r.llm_mode, "owner": names.get(r.user_id),
+             "stopped": r.error == STOPPED}
             for r in store.list(None if everyone else user["id"], org_id=user["org_id"])[:100]]
 
 
@@ -1245,9 +1273,13 @@ async def suggestion_reject(sid: str, user: dict = Depends(need("edit_dictionary
 
 # ------------------------------------------------------------------ static UI
 
+# The Ask workspace is a React app (source in web/, built into static/ask/ and committed, so deploying needs no Node).
+ASK_PAGE = STATIC / "ask" / "index.html"
+
+
 @app.get("/")
 async def index():
-    return FileResponse(STATIC / "index.html")
+    return FileResponse(ASK_PAGE)
 
 
 @app.get("/admin")
@@ -1257,7 +1289,7 @@ async def admin_page():
 
 @app.get("/set-password")
 async def set_password_page():
-    return FileResponse(STATIC / "index.html")
+    return FileResponse(ASK_PAGE)
 
 
 @app.get("/internal")

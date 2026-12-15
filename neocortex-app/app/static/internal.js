@@ -1,10 +1,10 @@
 // NeoCortex internal panel, for the engineering team. All dynamic text goes through esc() before it is placed into HTML.
 const PAGES = [
-  ['orgs', 'Organizations', '&#9638;'],
-  ['team', 'Internal team', '&#9786;'],
-  ['prompts', 'Agent prompts', '&#9998;'],
-  ['traces', 'Traces and evals', '&#8767;'],
-  ['spike', 'Spike checks', '&#10003;'],
+  ['orgs', 'Organizations', 'building'],
+  ['team', 'Internal team', 'users'],
+  ['prompts', 'Agent prompts', 'pen'],
+  ['traces', 'Traces and evals', 'activity'],
+  ['spike', 'Spike checks', 'check'],
 ];
 const ROUTES = {};
 const statusKind = { pass: 'ok', fail: 'bad', warn: 'warn', skip: 'gray' };
@@ -13,7 +13,7 @@ const statusKind = { pass: 'ok', fail: 'bad', warn: 'warn', skip: 'gray' };
   const cfg = await boot();
   if (!cfg) return;
   wireSidebar();
-  $('#nav').insertAdjacentHTML('beforeend', PAGES.map(p => `<a href="#${p[0]}" data-page="${p[0]}"><span class="ico">${p[2]}</span>${esc(p[1])}</a>`).join(''));
+  $('#nav').insertAdjacentHTML('beforeend', PAGES.map(p => `<a href="#${p[0]}" data-page="${p[0]}"><span class="ico">${ico(p[2])}</span>${esc(p[1])}</a>`).join(''));
   document.addEventListener('keydown', e => e.key === 'Escape' && closeDrawer());
   $('#scrim').onclick = () => closeDrawer();
   window.onhashchange = route;
@@ -24,7 +24,7 @@ function route() {
   const [name, arg] = location.hash.slice(1).split('/');
   const pg = PAGES.find(p => p[0] === name) || PAGES[0];
   $$('#nav a[data-page]').forEach(a => a.classList.toggle('on', a.dataset.page === pg[0]));
-  $('#ttl').textContent = pg[1];
+  $('#ttl').textContent = 'Internal panel'; document.title = 'NeoCortex internal: ' + pg[1];
   $('#app').classList.remove('side-show');
   closeDrawer(true);
   $('#page').innerHTML = '<p class="mut">Loading…</p>';

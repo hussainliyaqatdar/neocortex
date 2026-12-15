@@ -109,6 +109,19 @@ For a quick tour with sample users, put `DEMO_USERS=1` and a `DEMO_PASSWORD` in 
 If you leave `DEMO_PASSWORD` empty, a random one is printed once in the server log.
 Run tests with `.venv\Scripts\python.exe -m pytest -q`. The Postgres tests start their own embedded server and skip if it cannot start.
 
+### The Analysis workspace (front end)
+
+The page at `/` is a React app built on [assistant-ui](https://www.assistant-ui.com). The source is in `web/`. The built files are in `app/static/ask/` and are committed, so deploying needs no Node step. After you change anything in `web/`, rebuild and commit the result:
+
+```
+cd web
+npm install
+npm run build      # type-checks, then writes app/static/ask/
+npm run dev        # optional: hot reload on :5173, proxies /api to the backend on :8000
+```
+
+Sign-in, set-password and the admin and internal pages still use the plain scripts in `app/static/` (`common.js`, `admin.js`, `internal.js`).
+
 ## Organizations, invitations and passwords
 
 - Every person belongs to one organization, and an email address can have one account. An organization sees only its own data.
@@ -167,7 +180,7 @@ Each analysis has an **Audit** tab with every step taken for it: who asked, whic
 
 ## Settings
 
-Open **Settings** under your name at the bottom left of the Ask page (`/admin`):
+Open **Settings** under your name at the bottom left of the Analysis page (`/admin`):
 
 - **Connectors**: add, test, enable or disable, rotate or revoke secrets, choose exposed tables and columns (default deny), approve a source for the cloud model.
 - **Users and access**: invite users, set a role, add per-user limits (actions, sources), map a person to their database role, and preview exactly what their agent can reach. Table and column access is not set here: the database admin controls it through the privileges of the credentials set under Connectors. Per-person database grants apply only in impersonate or mirror mode, with the person mapped to a database role.
@@ -196,7 +209,7 @@ Notes:
 - The free web tier sleeps when idle and has an ephemeral disk. Without a Postgres database for app state, users, connectors and the audit log reset on redeploy.
   `render.yaml` has a commented block for a free Postgres (it expires after about 30 days). Do not change `SECRET_KEY` later, or saved connector secrets become unreadable.
 - `RUN_TIMEOUT_S` stops an analysis that takes too long (default 600 seconds).
-- `MAX_RUNS_PER_DAY` caps live Gemini runs (default 30) to bound cost. A run with all specialists made 20 to 40 model calls in testing.
+- `MAX_RUNS_PER_DAY` is an optional cap on live Gemini runs for the whole deployment. It is off by default (0). A run with all specialists made 20 to 40 model calls in testing, so set a cap on a public deployment. Per-account limits will follow pricing.
 - Do not set `DEMO_USERS` on a shared deployment.
 
 ## Known limits
