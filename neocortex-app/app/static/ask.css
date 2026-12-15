@@ -30,7 +30,7 @@ button{font:inherit;color:inherit;cursor:pointer;background:none;border:0}
 .ritem:hover{background:#e3e8ef}.ritem.on{background:#dce5f6;color:var(--ink)}
 .ritem .t{flex:1;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .dot{width:8px;height:8px;border-radius:50%;margin-top:6px;flex:none;background:#b8c1ce}
-.dot.Supported{background:var(--ok)}.dot.Partially{background:var(--accent)}.dot.Not{background:var(--bad)}.dot.Inconclusive{background:#c28a00}.dot.failed{background:var(--bad)}
+.dot.Supported{background:var(--ok)}.dot.Partially{background:var(--accent)}.dot.Not{background:var(--bad)}.dot.Inconclusive{background:#c28a00}.dot.Answered{background:var(--ok)}.dot.Cannot{background:#c28a00}.dot.failed{background:var(--bad)}
 .dot.running{background:var(--accent);animation:pulse 1s infinite}
 @keyframes pulse{50%{opacity:.3}}
 .side .foot{border-top:1px solid var(--line);padding:10px 12px;display:flex;flex-direction:column;gap:8px}
@@ -345,3 +345,7 @@ pre.prompt{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;font:12.5p
 .dm-h{font-size:12px;letter-spacing:.5px;text-transform:uppercase;color:var(--mut);margin:16px 0 6px}
 .dm-links{margin:0;padding:0;list-style:none}
 .dm-links li{margin:4px 0}
+/* eval pass-rate bars (internal panel) */
+.evbar{height:8px;border-radius:4px;background:#e6eaf0;overflow:hidden;margin-bottom:4px;min-width:120px}
+.evbar span{display:block;height:100%}.evbar .ok{background:var(--ok)}.evbar .warn{background:#c28a00}.evbar .bad{background:var(--bad)}.evbar .gray{background:#b8c1ce}
+.evrun{border:1px solid var(--line);border-radius:8px;padding:6px 10px;margin:6px 0}.evrun summary{cursor:pointer}

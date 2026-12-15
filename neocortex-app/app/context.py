@@ -36,9 +36,16 @@ def schema_for_role(role, reflected: dict[str, list[dict]]) -> str:
             if c["name"] in masked:
                 desc = (desc + " " if desc else "") + f"(values are {masked[c['name']]}ed for your role)"
             lines.append(f"  - {c['name']} ({c['type']}): {desc}")
+    rel = knowledge.relationship_lines(role.sql_connector_id, {t for t in reflected if t in role.tables})
+    if rel:
+        lines.append("")
+        lines += rel
     lines.append("")
-    lines.append("APPROVED METRICS:")
-    for m in knowledge.approved_metrics():
+    lines.append("APPROVED METRICS (the only business metrics and KPIs this organization has defined):")
+    metrics = knowledge.approved_metrics()
+    if not metrics:
+        lines.append("  (none defined yet)")
+    for m in metrics:
         extra = f" Caveat: {m['caveat']}" if m["caveat"] else ""
         lines.append(f"  - {m['name']}{' (' + m['area'] + ')' if m['area'] else ''}: {' '.join(str(m['definition']).split())}{extra}")
     from . import connectors
@@ -48,4 +55,7 @@ def schema_for_role(role, reflected: dict[str, list[dict]]) -> str:
         lines.append("BUSINESS NOTES:")
         for n in dictionary()["business_notes"]:
             lines.append(f"  - {n}")
+    elif rec and rec["kind"] == "freshbite_demo":
+        from . import freshbite
+        lines += ["", "BUSINESS NOTES:"] + [f"  - {n}" for n in freshbite.NOTES]
     return "\n".join(lines)

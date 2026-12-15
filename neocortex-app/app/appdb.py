@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 
-from sqlalchemy import (Boolean, Column, DateTime, Integer, MetaData, String, Table, Text, UniqueConstraint, create_engine, event,
+from sqlalchemy import (Boolean, Column, DateTime, Float, Integer, MetaData, String, Table, Text, UniqueConstraint, create_engine, event,
                         false, inspect, select, text)
 from sqlalchemy.engine import Engine
 
@@ -257,6 +257,26 @@ onto_runs = Table(
     Column("finished_at", DateTime(timezone=True), nullable=True),
     Column("summary_json", Text, nullable=False, default="{}"),
     Column("created_by", String(255), nullable=True),
+)
+
+# One row per run of one eval. The internal panel's pass rate is the share of the latest runs that passed.
+eval_results = Table(
+    "eval_results", meta,
+    Column("id", String(32), primary_key=True),
+    Column("batch_id", String(32), nullable=False),
+    Column("case_id", String(60), nullable=False, index=True),
+    Column("trial", Integer, nullable=False, default=1),
+    Column("passed", Boolean, nullable=False, default=False),
+    Column("checks_json", Text, nullable=False, default="{}"),     # {check: {ok, detail}}
+    Column("llm_mode", String(10), nullable=False, default=""),
+    Column("model", String(80), nullable=False, default=""),
+    Column("prompts", String(300), nullable=False, default=""),
+    Column("seconds", Float, nullable=True),
+    Column("tokens", Integer, nullable=True),
+    Column("analysis_id", String(32), nullable=True),
+    Column("trace_url", Text, nullable=True),
+    Column("error", Text, nullable=True),
+    Column("created_at", DateTime(timezone=True), default=_now, index=True),
 )
 
 app_settings = Table(

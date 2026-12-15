@@ -96,10 +96,12 @@ def apply_guards(report: dict, gaps: list[str]) -> dict:
     if report["confidence"] == "High" and any(not g.startswith(HIDDEN_COLUMN_GAPS) for g in gaps):
         report["confidence"] = "Medium"
         report["confidence_reasons"] = [*report["confidence_reasons"], "Lowered from High: a data source was not available."]
-    if report["verdict"] in ("Inconclusive", "Not supported") and report["sizing"]["can_size"]:
+    if report["verdict"] in ("Inconclusive", "Not supported", "Answered", "Cannot answer") and report["sizing"]["can_size"]:
         report["sizing"] = {"can_size": False, "unit_orders": None, "unit_revenue": None, "formula": "",
                             "assumptions": [], "claims": [],
-                            "reason": "Not sized: the data does not show that this cause is behind the problem."}
+                            "reason": "Not sized: the data does not show that this cause is behind the problem."
+                            if report["verdict"] in ("Inconclusive", "Not supported")
+                            else "Not sized: sizing applies to a hypothesis about a problem, not to a question."}
     return report
 
 
@@ -110,7 +112,8 @@ def _specialist(tool_name: str, title: str, description: str, instructions: str,
     async def run_specialist(ctx: RunContextWrapper[ToolCtx], task: str) -> str:
         c = ctx.context
         before = len(c.run.findings)
-        payload = f"Task: {task}\n\nHypothesis: {c.run.hypothesis}\n\nSpec:\n{json.dumps(c.run.spec)}"
+        label = "Question" if (c.run.spec or {}).get("kind") == "question" else "Hypothesis"
+        payload = f"Task: {task}\n\n{label}: {c.run.hypothesis}\n\nSpec:\n{json.dumps(c.run.spec)}"
         if tool_name == "sizing_agent":
             # a short preview of each saved summary, so the script can be written without guessing its shape
             saved = "\n".join(f"  {k}: {redactor.text(json.dumps(v, default=str))[:500]}" for k, v in c.run.saved.items())
@@ -134,6 +137,12 @@ def specialists(role, model, ms, dialect: str, snap: prompts.Snapshot | None = N
     apps = role.app_sources
     out = []
     if role.sql_allowed:
+        out.append(_specialist(
+            "data_analyst", "Data analyst",
+            "General questions about the warehouse data: counts, rates, cohorts, funnels, retention, churn, revenue and "
+            "marketing. Applies the approved metric definitions and reports when data, a definition or a relationship is missing.",
+            snap.text("analyst") + rules + code,
+            [get_schema, make_run_code(("query",)), submit_findings], model, ms))
         out.append(_specialist(
             "transactions_specialist", "Transactions", "Orders, order value, cancellations and customers.",
             snap.text("transactions") + rules + code,
@@ -197,7 +206,8 @@ async def _analyse(run: Run, user: dict) -> None:
     run.share_content, run.prompt_versions = share, snap.versions
     run.synthetic = bool(warehouse and warehouse["kind"] == "demo_warehouse")
     with tracing.run_trace(run.id, user["id"], run.hypothesis, run.llm_mode, model=run.model, role=role.key,
-                           share_content=share, prompts_used=prompts_label(snap.versions)) as th:
+                           share_content=share, prompts_used=prompts_label(snap.versions),
+                           tags=("ask", *run.trace_tags), extra=run.trace_meta) as th:
         run.trace_url = th.url
         try:
             async with asyncio.timeout(settings.run_timeout_s):
@@ -221,7 +231,7 @@ async def _analyse(run: Run, user: dict) -> None:
                 if not team:
                     raise RuntimeError("No data source is available to you. Ask an admin to connect one.")
                 lead = Agent(name="Lead analyst", model=model, model_settings=ms, instructions=snap.text("lead"), tools=team)
-                l_input = (f"Hypothesis: {run.hypothesis}\n\nStructured spec:\n{json.dumps(run.spec)}\n\n"
+                l_input = (f"{'Question' if spec.kind == 'question' else 'Hypothesis'}: {run.hypothesis}\n\nStructured spec:\n{json.dumps(run.spec)}\n\n"
                            f"Your role: {role.label}. Specialists available: {', '.join(t.name for t in team)}.")
                 lr = await Runner.run(lead, l_input, context=ctx, max_turns=settings.max_turns, hooks=hooks)
                 _add_usage(run, lr)
@@ -231,7 +241,10 @@ async def _analyse(run: Run, user: dict) -> None:
                     lr = await Runner.run(lead, nudge, context=ctx, max_turns=6, hooks=hooks)
                     _add_usage(run, lr)
                 if not run.findings:
-                    raise RuntimeError("The analysis finished without any findings.")
+                    if spec.kind != "question":
+                        raise RuntimeError("The analysis finished without any findings.")
+                    # a question that nothing could answer still gets an honest report, not an error
+                    run.emit("status", message="No findings. Writing a report that says the question could not be answered.")
 
                 # 3. Write the report, then verify every number
                 gaps = access_gaps(run, role)

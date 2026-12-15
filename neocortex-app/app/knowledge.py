@@ -259,6 +259,26 @@ def approved_metrics() -> list[dict]:
             for m in _mine(appdb.metrics_table, order=appdb.metrics_table.c.name) if m["status"] == "Approved"]
 
 
+def relationship_lines(cid: str | None, visible: set[str]) -> list[str]:
+    """How the tables join, as found by the ontology run, for the agent. Empty when no run has happened yet, so a missing
+    list is never mistaken for 'these tables have no relationships'."""
+    if not cid or not appdb.get_all(appdb.onto_tables, connector_id=cid):
+        return []
+    rows = [r for r in appdb.get_all(appdb.onto_relationships, order=appdb.onto_relationships.c.from_table, connector_id=cid)
+            if r["status"] != "Rejected" and r["from_table"] in visible and r["to_table"] in visible]
+    lines = ["RELATIONSHIPS (declared or inferred from names and values; join only on these):"]
+    for r in rows:
+        extra = ", ".join(x for x in (r["cardinality"], f"{r['confidence']} confidence", f"{r['match_pct']}% of values match"
+                                      if r["match_pct"] is not None else "") if x)
+        lines.append(f"  - {r['from_table']}.{r['from_column']} -> {r['to_table']}.{r['to_column']} ({extra})")
+    linked = {r["from_table"] for r in rows} | {r["to_table"] for r in rows}
+    alone = sorted(t for t in visible if t not in linked)
+    if alone:
+        lines.append("TABLES WITH NO KNOWN RELATIONSHIP TO ANY OTHER TABLE (do not join them to anything or guess a link): "
+                     + ", ".join(alone))
+    return lines
+
+
 # ------------------------------------------------------------------------------ first-run seed
 _AREA_OF = {"shipping_step_abandonment": "Product", "checkout_conversion": "Product", "high_shipping_fee": "Product",
             "average_order_value": "Finance"}

@@ -14,6 +14,10 @@ class HypothesisSpec(BaseModel):
     success_test: str = Field(description="What result would support the claim")
     sources_needed: list[str] = Field(description="Subset of: usage, orders, tickets, calls, feedback")
     ambiguities: list[str] = Field(default_factory=list, description="Open questions for the PM, if any")
+    kind: Literal["hypothesis", "question"] = Field(
+        default="hypothesis", description="hypothesis: a claim to test. question: a request for a number, table or comparison.")
+    undefined_terms: list[str] = Field(
+        default_factory=list, description="Business metrics or KPIs the input names that are not in the approved metrics list")
 
 
 class Claim(BaseModel):
@@ -59,7 +63,7 @@ class Recommendation(BaseModel):
 
 
 class Report(BaseModel):
-    verdict: Literal["Supported", "Partially supported", "Not supported", "Inconclusive"]
+    verdict: Literal["Supported", "Partially supported", "Not supported", "Inconclusive", "Answered", "Cannot answer"]
     confidence: Literal["High", "Medium", "Low"]
     confidence_reasons: list[str]
     headline: str
