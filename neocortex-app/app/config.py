@@ -109,7 +109,7 @@ class Settings:
     internal_admin_password: str = field(default_factory=lambda: os.getenv("INTERNAL_ADMIN_PASSWORD", ""))
 
     # --- safety rails for a public deployment ---
-    max_runs_per_day: int = field(default_factory=lambda: _int("MAX_RUNS_PER_DAY", 30))
+    max_runs_per_day: int = field(default_factory=lambda: _int("MAX_RUNS_PER_DAY", 0))   # 0 = no cap; limits will follow account-level pricing
     max_turns: int = field(default_factory=lambda: _int("MAX_TURNS", 24))
     max_tool_calls: int = field(default_factory=lambda: _int("MAX_TOOL_CALLS", 60))
     specialist_max_turns: int = field(default_factory=lambda: _int("SPECIALIST_MAX_TURNS", 10))

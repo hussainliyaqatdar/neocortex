@@ -186,6 +186,9 @@ async def execute_run(run: Run, user: dict) -> None:
         await _analyse(run, user)
 
 
+STOPPED = "Stopped by you."
+
+
 async def _analyse(run: Run, user: dict) -> None:
     role = await asyncio.to_thread(effective, user)
     ctx = ToolCtx(run=run, role=role, user=user)
@@ -284,6 +287,10 @@ async def _analyse(run: Run, user: dict) -> None:
                           metadata={"claims_verified": ver["verified"], "claims_total": ver["total_claims"],
                                     "queries": len(run.queries), "model_requests": run.usage["requests"],
                                     "access_gaps": len(gaps)})
+        except asyncio.CancelledError:
+            # The person pressed Stop (this task only ends this way when that endpoint cancels it). It is not re-raised, so the
+            # run is still saved and audited below. The page shows this text as "Stopped", not as a failure.
+            run.status, run.error = "failed", STOPPED
         except TimeoutError:
             run.status = "failed"
             run.error = f"The analysis took longer than {settings.run_timeout_s // 60} minutes and was stopped. Run it again."

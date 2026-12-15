@@ -1,6 +1,24 @@
-// Shared by the Ask and Admin pages. All dynamic text goes through esc() before it is placed into HTML.
+// Shared by the Analysis and Admin pages. All dynamic text goes through esc() before it is placed into HTML.
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+/* Line icons (24px grid, 2px stroke) so every page uses one icon style. */
+const ICONS = {
+  plug: '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
+  book: '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/>',
+  sigma: '<path d="M18 7V5a1 1 0 0 0-1-1H6.5a.5.5 0 0 0-.4.8l4.5 6a2 2 0 0 1 0 2.4l-4.5 6a.5.5 0 0 0 .4.8H17a1 1 0 0 0 1-1v-2"/>',
+  network: '<rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/>',
+  building: '<rect width="16" height="20" x="4" y="2" rx="2"/><path d="M9 22v-4h6v4"/><path d="M8 6h.01M16 6h.01M12 6h.01M12 10h.01M12 14h.01M16 10h.01M16 14h.01M8 10h.01M8 14h.01"/>',
+  pen: '<path d="M12 20h9"/><path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z"/>',
+  activity: '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
+  check: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+  back: '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
+  panel: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>',
+  close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+};
+const ico = (n, size = 16) => `<svg class="i" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n] || ''}</svg>`;
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = (n) => (typeof n === 'number' ? n.toLocaleString(undefined, {maximumFractionDigits: 2}) : esc(n));
 const pill = (text, kind) => `<span class="pill ${kind}">${esc(text)}</span>`;
@@ -29,7 +47,7 @@ function authCard(html, submit) {
   $('.authwrap')?.remove();
   const d = document.createElement('div');
   d.className = 'authwrap';
-  d.innerHTML = `<form class="authcard" autocomplete="on"><div class="brand"><div class="mark">N</div><b>Neo<span>Cortex</span></b></div>${html}</form>`;
+  d.innerHTML = `<form class="authcard" autocomplete="on"><div class="brand"><svg class="mark" width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M10 23V9h3l6 9V9h3v14h-3l-6-9v9z" fill="var(--paper)"/></svg><b>Neo<span>Cortex</span></b></div>${html}</form>`;
   document.body.appendChild(d);
   $('form', d).onsubmit = async (e) => {
     e.preventDefault();
@@ -127,7 +145,7 @@ async function boot() {
   if (box) {
     box.innerHTML = `<div class="avatar">${esc((u.name || u.email)[0].toUpperCase())}</div>
       <div class="uinfo"><b>${esc(u.name)}</b><span>${esc(u.role_label)}${u.org ? ' &middot; ' + esc(u.org) : ''}</span></div>
-      <button class="iconbtn" id="signout" title="Sign out" aria-label="Sign out">&#10162;</button>`;
+      <button class="iconbtn" id="signout" title="Sign out" aria-label="Sign out">${ico('logout')}</button>`;
     $('#signout').onclick = async () => { await api('/api/auth/logout', { method: 'POST' }); location.href = '/'; };
   }
   const ml = $('#modeline');

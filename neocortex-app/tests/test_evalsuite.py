@@ -243,6 +243,7 @@ def test_an_organization_with_no_metrics_is_told_none_are_defined():
 
 # ------------------------------------------------------------------------------------------------ pass rate
 def _row(case_id, passed, mode="live", batch="b1", trial=1):
+    time.sleep(0.02)      # real rows are seconds apart; the board orders by time, so keep these apart on a coarse clock
     evalsuite._store(batch, evalsuite.case(case_id), trial,
                      {"checks": {"1. finished": (passed, "x"), "2. verdict_in": (True, "y")}, "llm_mode": mode, "model": "m", "seconds": 1.0})
 

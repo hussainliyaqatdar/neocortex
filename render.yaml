@@ -31,8 +31,9 @@ services:
         sync: false
       - key: MAIL_FROM
         sync: false
-      - key: MAX_RUNS_PER_DAY
-        value: "30"
+      # Optional cap on live runs per day for the whole deployment. Unset means no cap. Per-account limits will follow pricing.
+      # - key: MAX_RUNS_PER_DAY
+      #   value: "30"
       - key: LLM_MODEL
         value: gemini-3.8-flash
       # Secrets: you paste these in the Render dashboard. Leave blank for demo mode / no tracing / fixture calls.
