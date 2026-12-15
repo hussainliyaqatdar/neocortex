@@ -48,7 +48,8 @@ class Finding(BaseModel):
     source: str = Field(description="One of: usage, orders, tickets, calls, feedback, computed")
     statement: str = Field(description="One plain sentence stating the finding")
     value: float | None = Field(default=None, description="The key number in the statement, if any")
-    query_id: str = Field(description="The result id (Q, C, P, U, T or V) that produced this finding")
+    query_id: str = Field(default="", description="The result id (Q, C, P, U, T or V) that produced this finding. "
+                                                    "Empty only for a finding that says something is missing or undefined.")
 
 
 def _guard_calls(ctx: ToolCtx) -> None:

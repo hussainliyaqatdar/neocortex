@@ -23,13 +23,13 @@ def test_rules_on_the_labelled_cases(case):
 def test_a_non_hypothesis_is_refused_before_anything_runs(server):
     pm = Api(server, PM)
     before = [r["id"] for r in pm.get("/api/runs").json()]
-    r = pm.post("/api/runs", json={"hypothesis": "Show me orders by country for September."})
+    r = pm.post("/api/runs", json={"hypothesis": "Write me a poem about churn."})
     assert r.status_code == 422
     d = r.json()["detail"]
     assert d["code"] == "not_hypothesis" and d["category"] == "request" and d["reason"]
     assert [x["id"] for x in pm.get("/api/runs").json()] == before
     last = audit.query(limit=1, action="input.rejected", user=PM)["items"][0]
-    assert last["decision"] == "deny" and "orders by country" in last["detail"]["question"]
+    assert last["decision"] == "deny" and "poem about churn" in last["detail"]["question"]
 
 
 def test_each_analysis_carries_its_own_audit_trail(server):

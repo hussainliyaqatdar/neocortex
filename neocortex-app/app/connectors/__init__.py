@@ -13,6 +13,7 @@ from ..config import settings
 from .acme_demo import AcmeDemo
 from .base import Connector, ConnectorError, PlannedConnector
 from .demo_warehouse import DemoWarehouse
+from .freshbite_demo import FreshBiteDemo
 from .github import GitHubRepo
 from .granola import Granola
 from .hotjar import Hotjar
@@ -22,7 +23,7 @@ from .snowflake import Snowflake
 from .zendesk import Zendesk
 
 REGISTRY: dict[str, type[Connector]] = {c.kind: c for c in (
-    DemoWarehouse, Postgres, Snowflake, Mixpanel, Amplitude, Zendesk, Hotjar, Granola, AcmeDemo, GitHubRepo)}
+    DemoWarehouse, Postgres, Snowflake, Mixpanel, Amplitude, Zendesk, Hotjar, Granola, AcmeDemo, FreshBiteDemo, GitHubRepo)}
 
 PLANNED = [
     PlannedConnector("redshift", "AWS Redshift", "sql", 2, "Wave 2."),
@@ -137,7 +138,7 @@ def is_synthetic(rec: dict) -> bool:
     """Synthetic data may be used with a cloud model without approval (FR-S8)."""
     if rec["kind"] == "demo_warehouse":
         return settings.data_database_url.startswith("sqlite")
-    if rec["kind"] == "acme_demo":
+    if rec["kind"] in ("acme_demo", "freshbite_demo"):
         return True
     if rec["kind"] == "granola":
         return not json.loads(security.decrypt(rec.get("secret_enc")) or "{}").get("api_key")

@@ -58,6 +58,8 @@ class Run:
     error: str | None = None
     saved: dict = field(default_factory=dict)   # named values code saved for the sizing step. Not sent to the model.
     started_ts: float = field(default_factory=time.time)
+    trace_tags: tuple = ()                      # extra Langfuse tags, for example an eval case id
+    trace_meta: dict = field(default_factory=dict)
     elapsed_s: float | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _counters: dict[str, int] = field(default_factory=dict, repr=False)

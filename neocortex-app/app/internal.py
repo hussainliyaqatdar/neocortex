@@ -10,7 +10,7 @@ import asyncio
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from . import accounts, appdb, audit, mailer, orgs, policy, prompts, scorers, spike, tracing
+from . import accounts, appdb, audit, evalsuite, mailer, orgs, policy, prompts, scorers, spike, tracing
 from .config import settings
 from .pipeline import prompts_label
 from .redact import redactor
@@ -295,7 +295,8 @@ def _summary(rows: list[dict]) -> dict:
 async def traces(org_id: str = "", limit: int = 100):
     def build():
         names = {o["id"]: o["name"] for o in orgs.list_all()}
-        rows = [_run_row(r, names) for r in store.list(org_id=org_id or None)[:max(1, min(limit, 300))]]
+        hide = evalsuite.eval_org_ids() if not org_id else set()      # eval runs have their own page section
+        rows = [_run_row(r, names) for r in store.list(org_id=org_id or None) if r.org_id not in hide][:max(1, min(limit, 300))]
         return {"runs": rows, "summary": _summary(rows), "orgs": [{"id": k, "name": v} for k, v in names.items()],
                 "langfuse": tracing.enabled(), "langfuse_host": settings.langfuse_host if tracing.enabled() else None}
     return await asyncio.to_thread(build)
@@ -308,6 +309,44 @@ async def trace_score(run_id: str):
     if not run or not run.report:
         raise HTTPException(404, "No finished report for this analysis.")
     return {"score": spike.score_run(run.report, run.queries) if run.synthetic else None}
+
+
+# ------------------------------------------------------------------ evals
+
+class EvalRun(BaseModel):
+    ids: list[str] | None = None
+    runs: int = Field(default=evalsuite.RUNS, ge=1, le=20)
+    confirm_cost: bool = False
+
+
+@router.get("/evals")
+async def evals_board():
+    def build():
+        return {"evals": evalsuite.board(), "job": evalsuite.job(), "runs_per_eval": evalsuite.RUNS,
+                "live": settings.llm_mode == "live", "model": settings.llm_model if settings.llm_mode == "live" else "scripted demo model",
+                "langfuse": evalsuite.langfuse_links()}
+    return await asyncio.to_thread(build)
+
+
+@router.get("/evals/job")
+async def evals_job():
+    return evalsuite.job()
+
+
+@router.post("/evals/run")
+async def evals_run(body: EvalRun, actor: dict = Depends(staff)):
+    ids = body.ids or [c["id"] for c in evalsuite.cases()]
+    if unknown := [i for i in ids if not evalsuite.case(i)]:
+        raise HTTPException(404, f"No such eval: {unknown[0]}")
+    cost = evalsuite.cost_note(ids, body.runs)
+    if cost["live"] and cost["model_calls"] and not body.confirm_cost:
+        raise HTTPException(409, f"This makes about {cost['model_calls']:,} calls to the live model. Confirm to go on.")
+    try:
+        job = evalsuite.start(ids, body.runs)
+    except RuntimeError as e:
+        raise HTTPException(409, str(e)) from e
+    audit.record("evals.run", user=actor, decision="info", evals=len(ids), runs=body.runs, model_calls=cost["model_calls"])
+    return job
 
 
 @router.get("/spike")

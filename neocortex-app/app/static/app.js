@@ -7,7 +7,7 @@ let drawer = { run: null, tab: 'report' };
 const PHASE = { Planner: 'Planning the test', 'Lead analyst': 'Choosing specialists', Transactions: 'Looking at orders', Usage: 'Looking at product usage',
   'Support and feedback': 'Reading tickets and feedback', Calls: 'Searching call notes', Sizing: 'Sizing the opportunity', Writer: 'Writing the report' };
 const KIND = { sql: 'SQL', calls: 'Calls', python: 'Python', usage: 'Analytics', tickets: 'Tickets', feedback: 'Surveys' };
-const VKIND = { Supported: 'ok', 'Partially supported': 'info', 'Not supported': 'bad', Inconclusive: 'warn' };
+const VKIND = { Supported: 'ok', 'Partially supported': 'info', 'Not supported': 'bad', Inconclusive: 'warn', Answered: 'ok', 'Cannot answer': 'warn' };
 const CKIND = { High: 'ok', Medium: 'info', Low: 'warn' };
 const dotClass = (r) => r.status === 'running' || r.status === 'queued' ? 'running' : r.status === 'failed' ? 'failed' : (r.verdict || '').split(' ')[0];
 
