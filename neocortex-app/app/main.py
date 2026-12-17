@@ -341,7 +341,8 @@ async def auth_set_password(body: NewPassword, request: Request):
     return {"email": user["email"]}
 
 
-@app.get("/api/health")
+# HEAD too: an uptime pinger can then ask without a body, so its reply size limit is never reached.
+@app.api_route("/api/health", methods=["GET", "HEAD"])
 async def health():
     return {"ok": True}
 
