@@ -1,0 +1,3 @@
+# Only the patch goes into the build. Never the settings files, which hold keys and passwords.
+*
+!patch_converter.py

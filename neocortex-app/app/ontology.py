@@ -25,7 +25,7 @@ from agents import Agent, AgentOutputSchema, Runner
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, insert, select, update
 
-from . import appdb, codescan, connectors, knowledge, prompts, sqlguard, tenancy, tracing
+from . import appdb, codescan, connectors, engine, knowledge, ossie, prompts, sqlguard, tenancy, tracing
 from .config import settings
 from .llm import make_model, make_settings, model_name
 from .redact import redactor
@@ -345,6 +345,24 @@ def find_joins(src: Source, tables: dict[str, dict], declared: list[dict], progr
     return out
 
 
+def _check_engine_joins(src: Source, joins: list[dict]) -> None:
+    """A join the engine proposes is kept only if the data does not contradict it, like NeoCortex's own."""
+    for join in [j for j in joins if j.pop("from_engine", False)]:
+        if "," in join["from_column"]:
+            join["confidence"] = "Low"
+            continue
+        pct, seen = _match(src, join["from_table"], join["from_column"], join["to_table"], join["to_column"])
+        if pct is not None and pct < 50:
+            joins.remove(join)
+        elif pct is None:
+            join["confidence"] = "Low"
+            join["evidence"] += " The values could not be checked."
+        else:
+            join["match_pct"] = pct
+            join["confidence"] = "Low" if pct < 95 else "High" if seen >= 10 else "Medium"
+            join["evidence"] += f" {pct}% of {seen} distinct values were found in {join['to_table']}."
+
+
 # ------------------------------------------------------------------------------ plain-rules wording
 def _events_columns(table: str, t: dict) -> dict | None:
     by = {c["name"]: c for c in t["columns"]}
@@ -602,7 +620,9 @@ async def _ask(prompt_key: str, text: str, output_type, user_id: str):
     """One structured model call. The trace records structure only, never the warehouse or code content."""
     with tracing.run_trace(appdb.new_id(), user_id, f"Semantic model: {prompt_key}", settings.llm_mode,
                            model=model_name(), share_content=False, name=prompt_key.replace("_", "-"), tags=("context",)):
-        agent = Agent(name="Modeller", model=make_model(), model_settings=make_settings(16_384),
+        # Choosing metrics is judgment, so the model reasons first. Naming things does not need it.
+        agent = Agent(name="Modeller", model=make_model(),
+                      model_settings=make_settings(16_384, think=prompt_key == "infer_metrics"),
                       instructions=prompts.render(prompt_key),
                       output_type=AgentOutputSchema(output_type, strict_json_schema=False))
         res = await Runner.run(agent, f"<input>\n{redactor.text(text)[:60_000]}\n</input>", max_turns=2)
@@ -611,6 +631,8 @@ async def _ask(prompt_key: str, text: str, output_type, user_id: str):
 
 def _summary(table: str, t: dict, joins: list[dict]) -> str:
     lines = [f"Table {table} ({t['row_count']} rows). Key: {', '.join(t['primary_key']) or 'none found'}."]
+    if t.get("description"):
+        lines.append(f"About: {t['description']}")
     for c in t["columns"]:
         bits = [c["data_type"] or "unknown type", c["semantic_type"]]
         if c["null_pct"] is not None:
@@ -664,7 +686,8 @@ async def word_events(events: dict, user_id: str, progress) -> None:
 
 
 async def model_metrics(tables: dict, joins: list, events: dict, user_id: str) -> list[dict]:
-    text = "\n\n".join(_summary(n, t, joins) for n, t in tables.items())
+    # copies that hold earlier versions of records would only invite double counting
+    text = "\n\n".join(_summary(n, t, joins) for n, t in tables.items() if not n.endswith("_archive"))
     if events:
         text += "\n\nEvent names and meanings:\n" + "\n".join(f"- {n}: {e['meaning']}" for n, e in list(events.items())[:100])
     said = await _ask("infer_metrics", text, MetricIdeas, user_id)
@@ -830,7 +853,33 @@ async def infer(rec: dict, user_id: str, progress) -> dict:
 
     used_model = False
     ideas: list[dict] = []
-    if settings.llm_mode != "live":
+    if engine.serves(rec):          # the engine writes the meanings, joins and metrics; NeoCortex keeps its own facts
+        def from_engine():
+            engine.compile_ontology(progress)
+            progress("Importing the Apache Ossie model")
+            imported = ossie.apply(engine.export_ossie(), tables, joins)
+            progress("Checking the engine's joins against the data")
+            _check_engine_joins(src, joins)
+            return imported
+
+        try:
+            ideas, note = await asyncio.to_thread(from_engine)
+            notes.append(note)
+            used_model = True
+        except (engine.EngineError, ossie.OssieError) as e:
+            raise OntologyError(str(e)) from e
+        # The engine learns business metrics from past queries. With few or none, NeoCortex's model proposes more.
+        if len(ideas) < 8 and settings.llm_mode == "live" and connectors.cloud_ok(rec):
+            try:
+                progress("Proposing metrics")
+                more = await model_metrics(tables, joins, events, user_id)
+                have = {m["name"].lower() for m in ideas}
+                ideas += [m for m in more if m["name"].lower() not in have]
+                notes.append("The engine had few metrics to offer, so NeoCortex's model proposed more.")
+            except Exception as e:  # noqa: BLE001
+                log.warning("Metric ideas failed: %s", type(e).__name__)
+                notes.append("The model could not be reached, so only rule-based metrics were proposed.")
+    elif settings.llm_mode != "live":
         notes.append("No model key is set, so names and descriptions come from rules only.")
     elif not connectors.cloud_ok(rec):
         notes.append("This warehouse is not approved for the cloud model, so descriptions come from rules only.")

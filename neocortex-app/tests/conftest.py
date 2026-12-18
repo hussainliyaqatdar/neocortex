@@ -27,6 +27,8 @@ TEST_ENV = {
     "INTERNAL_ADMIN_EMAIL": STAFF, "INTERNAL_ADMIN_PASSWORD": PW, "MAIL_OUTBOX_DIR": str(OUTBOX),
     "RESEND_API_KEY": "", "SMTP_HOST": "", "MAIL_FROM": "", "PUBLIC_BASE_URL": "", "RENDER_EXTERNAL_URL": "",
     "RENDER": "", "APP_ENV": "", "LANGFUSE_TRACING_ENVIRONMENT": "",
+    # tests never call a model service, the ontology engine or the sample warehouse
+    "NVIDIA_API_KEY": "", "LLM_PROVIDER": "", "ENGINE_URL": "", "WWI_DATABASE_URL": "",
 }
 # In-process modules (unit tests) use the same throwaway database and key.
 for k, v in TEST_ENV.items():

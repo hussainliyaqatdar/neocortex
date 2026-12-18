@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import update
 
 from . import (accounts, appdb, audit, connectors, db, documents, drafting, exports, fake_llm, granola, intake, internal,
-               knowledge, mailer, oauth, ontology, orgs, policy, security, tenancy, tracing)
+               knowledge, mailer, metricsql, oauth, ontology, orgs, policy, security, tenancy, tracing)
 from .config import settings
 from .pipeline import STOPPED, execute_run
 from .redact import redactor
@@ -29,11 +29,22 @@ logging.getLogger("uvicorn.access").addFilter(oauth.HideCallbackQuery())   # nev
 STATIC = Path(__file__).resolve().parent / "static"
 COOKIE = "nc_session"
 
-EXAMPLES = [
-    "Checkout drop-off is driven by shipping costs that appear too late in the flow.",
-    "Coupon code confusion is a major reason customers abandon checkout.",
-    "Mobile users abandon checkout more than desktop users because of the shipping step.",
+# Starting points on an empty Analysis page: each must be answerable from the demo warehouse in use.
+_NOVACART_STARTERS = [
+    {"tag": "Funnel", "text": "Checkout drop-off is driven by shipping costs that appear too late in the flow."},
+    {"tag": "Voice of customer", "text": "Coupon code confusion is a major reason customers abandon checkout."},
+    {"tag": "Ask your data", "text": "Which customer segment has the highest repeat purchase rate?", "live": True},
 ]
+_WWI_STARTERS = [
+    {"tag": "Funnel", "text": "Most orders are invoiced within one day, so fulfilment is not slowing our sales."},
+    {"tag": "Customers", "text": "Customers in a buying group place larger orders than independent customers."},
+    {"tag": "Ask your data", "text": "Which customer category brought in the most invoiced revenue?", "live": True},
+]
+
+
+def starters() -> list[dict]:
+    items = _WWI_STARTERS if settings.wwi_database_url else _NOVACART_STARTERS
+    return [{"tag": s["tag"], "text": s["text"]} for s in items if settings.llm_mode == "live" or not s.get("live")]
 
 _tasks: set[asyncio.Task] = set()
 _run_tasks: dict[str, asyncio.Task] = {}      # run id -> the task running it, so a person can stop it
@@ -85,6 +96,7 @@ async def lifespan(app: FastAPI):
     await asyncio.to_thread(appdb.init)
     default_org = await asyncio.to_thread(orgs.ensure_default, "NovaCart" if settings.demo_users else "My organization")
     await asyncio.to_thread(orgs.add_demo_data, default_org)
+    await asyncio.to_thread(orgs.replace_old_demo_warehouses)
     await asyncio.to_thread(_bootstrap_users, default_org)
     n = await asyncio.to_thread(store.load)
     log.info("Loaded %d saved runs", n)
@@ -341,7 +353,8 @@ async def auth_set_password(body: NewPassword, request: Request):
     return {"email": user["email"]}
 
 
-@app.get("/api/health")
+# HEAD too: an uptime pinger can then ask without a body, so its reply size limit is never reached.
+@app.api_route("/api/health", methods=["GET", "HEAD"])
 async def health():
     return {"ok": True}
 
@@ -352,7 +365,7 @@ async def health():
 async def config(user: dict = Depends(me)):
     return {
         "llm_mode": settings.llm_mode, "model": settings.llm_model if settings.llm_mode == "live" else "Scripted demo model",
-        "examples": EXAMPLES, "runs_today": store.runs_today(), "max_runs_per_day": settings.max_runs_per_day,
+        "suggestions": starters(), "runs_today": store.runs_today(), "max_runs_per_day": settings.max_runs_per_day,
         "cloud_mode": settings.llm_mode == "live", "user": public_user(user),
     }
 
@@ -640,7 +653,7 @@ async def model_overview(user: dict = Depends(need("edit_dictionary"))):
         recs = connectors.list_all()
         cls = lambda r: connectors.REGISTRY.get(r["kind"])
         warehouses = [{"id": r["id"], "name": r["name"], "kind": r["kind"], "enabled": bool(r["enabled"]),
-                       "primary": connectors.is_primary(r), "tables_in_scope": len(appdb.jloads(r["exposure_json"])),
+                       "primary": connectors.is_primary(r), "tables_in_scope": len(connectors.exposure_of(r)),
                        "run": ontology.latest_run(r["id"]),
                        "model_blocked": "No model key is set." if settings.llm_mode != "live"
                        else "" if connectors.cloud_ok(r) else "Not approved for the cloud model.",
@@ -699,6 +712,20 @@ async def model_event(cid: str, body: ReviewEvent, user: dict = Depends(need("ed
 async def model_metric_value(cid: str, mid: str, user: dict = Depends(need("edit_dictionary"))):
     """Run a metric's formula on the warehouse now. Nothing is cached or stored."""
     rec = _sql_connector(cid)
+    m = appdb.get_one(appdb.metrics_table, id=mid, org_id=user["org_id"])
+    primary = await asyncio.to_thread(connectors.primary, "sql", only_usable=False)
+    if m and m["sql"] and m["connector_id"] == cid and primary and primary["id"] == cid:
+        # on the warehouse agents use, the result is what this person's own access allows, table or single number
+        try:
+            _, result = await asyncio.to_thread(metricsql.run, user, m["sql"])
+        except metricsql.MetricSQLError as e:
+            audit.record("model.metric_value", user=user, resource=rec["name"], decision="info", id=mid)
+            raise HTTPException(400, str(e)) from e
+        audit.record("model.metric_value", user=user, resource=rec["name"], decision="allow", id=mid)
+        rows = result["rows"]
+        if len(result["columns"]) == 1 and len(rows) == 1:
+            return {"value": rows[0][0]}
+        return {"value": None, **result}
     try:
         ok, value = await asyncio.to_thread(ontology.metric_value, rec, mid)
     except ontology.OntologyError as e:
@@ -932,7 +959,7 @@ async def dictionary_warehouses(user: dict = Depends(need("edit_dictionary"))):
             cls = connectors.REGISTRY.get(r["kind"])
             if not cls or cls.category != "sql":
                 continue
-            exp_ = appdb.jloads(r["exposure_json"])
+            exp_ = connectors.exposure_of(r)
             out.append({"id": r["id"], "name": r["name"], "label": cls.label, "enabled": bool(r["enabled"]),
                         "primary": connectors.is_primary(r), "home_schema": connectors.home_schema(r),
                         "synthetic": connectors.is_synthetic(r), "tables_in_scope": len(exp_),
@@ -949,7 +976,8 @@ async def dictionary_view(cid: str, refresh: bool = False, user: dict = Depends(
     def build():
         cat = connectors.catalog_of(rec, refresh)
         home = connectors.home_schema(rec)
-        scope = {(i["schema"], i["table"]): i["columns"] for i in connectors.scope_of(rec)}
+        scope = {(i["schema"], i["table"]): i["columns"] for i in connectors.selection_of(rec)}   # the ticks
+        patterns = connectors.exclude_patterns(rec)
         chosen_by_name = {t: s for (s, t) in scope}
         entries = knowledge.table_entries(cid)
         inferred = {(c["schema_name"], c["table_name"], c["column_name"]): c
@@ -960,7 +988,7 @@ async def dictionary_view(cid: str, refresh: bool = False, user: dict = Depends(
             uploads.setdefault(d["table_ref"], []).append(d)
         blocked = ("This warehouse is disabled." if not rec["enabled"]
                    else "Needs a model key (GEMINI_API_KEY)." if settings.llm_mode != "live"
-                   else "" if connectors.cloud_ok(rec) else "Not approved for the cloud model. Approve it under Connectors.")
+                   else "" if connectors.cloud_ok(rec) else "Not approved for the cloud model. Approve it under Connections.")
         schemas, tables = [], []
         for sch in sorted(cat, key=lambda x: (x != home, x)):
             n_in = 0
@@ -968,9 +996,12 @@ async def dictionary_view(cid: str, refresh: bool = False, user: dict = Depends(
                 exposed = scope.get((sch, tbl))
                 shadow = chosen_by_name.get(tbl) if exposed is None and chosen_by_name.get(tbl) not in (None, sch) else None
                 e = entries.get((sch, tbl)) or {}
-                n_in += 1 if exposed is not None else 0
+                excluded = connectors.excluded_by(patterns, sch, tbl)
+                in_scope = exposed is not None and not excluded
+                n_in += 1 if in_scope else 0
                 tables.append({
-                    "schema": sch, "name": tbl, "in_scope": exposed is not None, "name_taken_by": shadow,
+                    "schema": sch, "name": tbl, "in_scope": in_scope, "selected": exposed is not None,
+                    "excluded_by": excluded, "name_taken_by": shadow,
                     "description": e.get("description", ""), "status": e.get("status", "Draft") if e else "Undocumented",
                     "documented": bool(e), "suggestion": drafts.get((sch, tbl)),
                     "documents": uploads.get(drafting.table_ref(sch, tbl), []), "updated_at": e.get("updated_at"), "updated_by": e.get("updated_by"),
@@ -983,7 +1014,7 @@ async def dictionary_view(cid: str, refresh: bool = False, user: dict = Depends(
         return {"warehouse": {"id": rec["id"], "name": rec["name"], "kind": rec["kind"], "enabled": bool(rec["enabled"]),
                               "primary": connectors.is_primary(rec), "home_schema": home,
                               "access_mode": rec["access_mode"], "synthetic": connectors.is_synthetic(rec)},
-                "schemas": schemas, "tables": tables, "sample_blocked": blocked,
+                "schemas": schemas, "tables": tables, "sample_blocked": blocked, "exclude": patterns,
                 "can_scope": "manage_connectors" in accounts.permissions(user)}
     try:
         return await asyncio.to_thread(build)
@@ -999,6 +1030,28 @@ class ScopeItem(BaseModel):
 
 class ScopeBody(BaseModel):
     tables: list[ScopeItem]
+    exclude: list[str] | None = None        # regular expressions; None keeps the current ones
+
+
+class PatternBody(BaseModel):
+    exclude: list[str]
+
+
+@app.post("/api/admin/dictionary/{cid}/exclusions/preview")
+async def dictionary_exclusions_preview(cid: str, body: PatternBody, user: dict = Depends(need("edit_dictionary"))):
+    """Which tables these patterns would hide. Nothing is saved."""
+    rec = _sql_connector(cid)
+
+    def build():
+        patterns = connectors.clean_patterns(body.exclude)
+        return [{"schema": s, "table": t} for s, tables in sorted(connectors.catalog_of(rec).items())
+                for t in sorted(tables) if connectors.excluded_by(patterns, s, t)]
+    try:
+        return {"matches": await asyncio.to_thread(build)}
+    except connectors.ConnectorError as e:
+        raise _cerr(e) from e
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Could not read this warehouse: {str(e).splitlines()[0][:200]}") from e
 
 
 @app.put("/api/admin/dictionary/{cid}/scope")
@@ -1007,13 +1060,14 @@ async def dictionary_scope(cid: str, body: ScopeBody, user: dict = Depends(need(
     rec = _sql_connector(cid)
     try:
         rec = await asyncio.to_thread(connectors.set_scope, cid, [
-            {"schema": i.schema_name, "table": i.table, "columns": i.columns} for i in body.tables])
+            {"schema": i.schema_name, "table": i.table, "columns": i.columns} for i in body.tables], body.exclude)
     except connectors.ConnectorError as e:
         raise _cerr(e) from e
     except Exception as e:  # noqa: BLE001
         raise HTTPException(400, f"Could not read this warehouse: {str(e).splitlines()[0][:200]}") from e
     audit.record("connector.scope", user=user, resource=rec["name"], decision="allow", tables=len(body.tables),
-                 schemas=sorted({i.schema_name for i in body.tables}))
+                 schemas=sorted({i.schema_name for i in body.tables}),
+                 excluded=connectors.exclude_patterns(rec))
     return connectors.public(rec)
 
 
@@ -1080,6 +1134,7 @@ class MetricBody(BaseModel):
     owner: str | None = None
     grain: str | None = None
     caveat: str | None = None
+    sql: str | None = None           # the person's own reference query; empty removes it
     area: str | None = None          # only used when approving a draft, where the area may be new
 
 
@@ -1121,12 +1176,26 @@ async def metrics_area_delete(aid: str, user: dict = Depends(need("edit_dictiona
     return {"ok": True}
 
 
+async def _checked_metric_fields(body: MetricBody, user: dict, stored: str = "") -> dict:
+    """The fields to save. New or changed SQL is run once, so mistakes show up now and not in an analysis."""
+    fields = body.model_dump(exclude={"area"}, exclude_none=True)
+    q = (fields.get("sql") or "").strip()
+    if "sql" in fields and q == stored:
+        del fields["sql"]
+    elif q:
+        fields["connector_id"], _ = await asyncio.to_thread(metricsql.run, user, q)
+    return fields
+
+
 @app.post("/api/admin/metrics")
 async def metrics_create(body: MetricBody, user: dict = Depends(need("edit_dictionary"))):
     try:
-        m = await asyncio.to_thread(
-            knowledge.create_metric, body.area_id or "", body.model_dump(exclude={"area_id", "area"}, exclude_none=True),
-            user_email=user["email"], can_approve=_can_approve(user))
+        fields = await _checked_metric_fields(body, user)
+        fields.pop("area_id", None)
+        m = await asyncio.to_thread(knowledge.create_metric, body.area_id or "", fields,
+                                    user_email=user["email"], can_approve=_can_approve(user))
+    except metricsql.MetricSQLError as e:
+        raise HTTPException(400, str(e)) from e
     except knowledge.KnowledgeError as e:
         raise _kerr(e) from e
     audit.record("metric.create", user=user, resource=m["name"], decision="allow", status=m["status"])
@@ -1136,8 +1205,14 @@ async def metrics_create(body: MetricBody, user: dict = Depends(need("edit_dicti
 @app.patch("/api/admin/metrics/{mid}")
 async def metrics_update(mid: str, body: MetricBody, user: dict = Depends(need("edit_dictionary"))):
     try:
-        m = await asyncio.to_thread(knowledge.update_metric, mid, body.model_dump(exclude={"area"}, exclude_none=True),
+        old = appdb.get_one(appdb.metrics_table, id=mid, org_id=user["org_id"])
+        if not old:
+            raise knowledge.KnowledgeError("Metric not found.")
+        fields = await _checked_metric_fields(body, user, old["sql"] or "")
+        m = await asyncio.to_thread(knowledge.update_metric, mid, fields,
                                     user_email=user["email"], can_approve=_can_approve(user))
+    except metricsql.MetricSQLError as e:
+        raise HTTPException(400, str(e)) from e
     except knowledge.KnowledgeError as e:
         raise _kerr(e) from e
     audit.record("metric.update", user=user, resource=m["name"], decision="allow", status=m["status"])
@@ -1173,7 +1248,7 @@ async def _dictionary_table(cid: str, schema_name: str, table: str) -> tuple[dic
     """A dictionary can only be drafted for a table that is in a connected warehouse right now."""
     rec = _sql_connector(cid)
     if not rec["enabled"]:
-        raise HTTPException(400, "This warehouse is disabled. Enable it under Connectors first.")
+        raise HTTPException(400, "This warehouse is disabled. Enable it under Connections first.")
     try:
         cat = await asyncio.to_thread(connectors.catalog_of, rec, True)
     except Exception as e:  # noqa: BLE001
@@ -1253,7 +1328,7 @@ async def suggestion_accept_metric(sid: str, body: MetricBody, user: dict = Depe
     try:
         m = await asyncio.to_thread(
             drafting.accept_metric, sid,
-            {**body.model_dump(exclude={"area_id", "status"}, exclude_none=True)},
+            {**body.model_dump(exclude={"area_id", "status", "sql"}, exclude_none=True)},
             user_email=user["email"], can_approve=_can_approve(user))
     except (drafting.DraftError, knowledge.KnowledgeError) as e:
         raise HTTPException(400, str(e)) from e

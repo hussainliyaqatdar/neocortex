@@ -10,6 +10,16 @@ from dotenv import load_dotenv
 load_dotenv()
 
 ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(ROOT.parent / "engine" / "neocortex.env")     # written by engine/setup.py on a machine that runs the engine
+
+
+def _provider() -> str:
+    """Which model service is used. An NVIDIA key selects NVIDIA unless LLM_PROVIDER says otherwise."""
+    return (os.getenv("LLM_PROVIDER") or ("nvidia" if os.getenv("NVIDIA_API_KEY") else "gemini")).strip().lower()
+
+
+def _model_env(nvidia: str, other: str, nvidia_default: str, other_default: str) -> str:
+    return os.getenv(nvidia, nvidia_default) if _provider() == "nvidia" else os.getenv(other, other_default)
 
 
 def _int(name: str, default: int) -> int:
@@ -30,14 +40,18 @@ def _norm_db_url(url: str) -> str:
 
 @dataclass(frozen=True)
 class Settings:
-    # --- model (Gemini through Google's OpenAI-compatible endpoint) ---
+    # --- model (an OpenAI-compatible endpoint: NVIDIA's API catalog, or Gemini) ---
     gemini_api_key: str = field(default_factory=lambda: os.getenv("GEMINI_API_KEY", ""))
-    llm_base_url: str = field(
-        default_factory=lambda: os.getenv(
-            "LLM_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"
-        )
-    )
-    llm_model: str = field(default_factory=lambda: os.getenv("LLM_MODEL", "gemini-3.8-flash"))
+    llm_provider: str = field(default_factory=_provider)
+    llm_api_key: str = field(default_factory=lambda: _model_env("NVIDIA_API_KEY", "GEMINI_API_KEY", "", ""))
+    llm_base_url: str = field(default_factory=lambda: _model_env(
+        "NVIDIA_BASE_URL", "LLM_BASE_URL", "https://integrate.api.nvidia.com/v1",
+        "https://generativelanguage.googleapis.com/v1beta/openai/"))
+    llm_model: str = field(default_factory=lambda: _model_env(
+        "NVIDIA_MODEL", "LLM_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b", "gemini-3.8-flash"))
+    # --- the ontology engine (NVIDIA Auto Ontology) and the sample warehouse, both set by engine/setup.py ---
+    engine_url: str = field(default_factory=lambda: os.getenv("ENGINE_URL", "").rstrip("/"))
+    wwi_database_url: str = field(default_factory=lambda: _norm_db_url(os.getenv("WWI_DATABASE_URL", "")))
     reasoning_effort: str = field(default_factory=lambda: os.getenv("LLM_REASONING_EFFORT", "low"))
     # "auto": live when a key is set, otherwise the scripted demo model. Force with "live" or "fake".
     llm_mode_setting: str = field(default_factory=lambda: os.getenv("LLM_MODE", "auto").lower())
@@ -124,7 +138,7 @@ class Settings:
     def llm_mode(self) -> str:
         if self.llm_mode_setting in ("live", "fake"):
             return self.llm_mode_setting
-        return "live" if self.gemini_api_key else "fake"
+        return "live" if self.llm_api_key else "fake"
 
     @property
     def langfuse_enabled(self) -> bool:

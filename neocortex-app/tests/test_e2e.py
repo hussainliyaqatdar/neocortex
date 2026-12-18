@@ -7,6 +7,8 @@ SHIP = "Checkout drop-off is driven by shipping costs that appear too late in th
 
 def test_health_and_auth_required(server):
     assert httpx.get(server + "/api/health").json()["ok"]
+    ping = httpx.head(server + "/api/health")
+    assert ping.status_code == 200 and ping.content == b""
     assert httpx.get(server + "/api/config").status_code == 401
     assert httpx.get(server + "/api/runs").status_code == 401
 

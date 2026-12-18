@@ -21,7 +21,8 @@ Spec: `../docs/NeoCortex_MVP_PRD.md`.
 | Data model | Real. Keys, joins, events and metrics inferred from a warehouse and its instrumentation code. See below |
 | Connector secrets | Encrypted at rest (Fernet) and never returned by the API |
 | PostgreSQL access modes | Manual, mirror (applies the database's own grants) and impersonate (runs as the user's database role, so row-level security applies). Tested against a real embedded Postgres |
-| Model | Scripted demo model with no key. Gemini 3.8 Flash when `GEMINI_API_KEY` is set |
+| Model | Scripted demo model with no key. NVIDIA Nemotron when `NVIDIA_API_KEY` is set, otherwise Gemini 3.8 Flash when `GEMINI_API_KEY` is set |
+| Sample warehouse and ontology engine | Optional. `python ../engine/setup.py` loads Wide World Importers and starts NVIDIA Auto Ontology. It replaces the built-in demo warehouses. See [engine/README.md](../engine/README.md) |
 | Langfuse tracing | Off with no keys. Langfuse Cloud when both keys are set |
 | Data | Synthetic "NovaCart" dataset with a planted shipping-fee problem and known ground truth |
 
@@ -54,7 +55,7 @@ Spike checks (in the internal panel) include a trace masking check, and `tests/t
 | Wording | Rules with no model key. With a key, the model words descriptions and proposes more metrics. It never decides a key or a join |
 | Review | Everything is a draft. A later run never overwrites what a person approved or edited |
 
-Only tables shared with NeoCortex (**Data dictionary > Data scope**) are read. For a warehouse other than the demos, the model is used only after the warehouse is approved for the cloud model.
+Only tables shared with NeoCortex (**Connections > the warehouse > Data scope**) are read. For a warehouse other than the demos, the model is used only after the warehouse is approved for the cloud model.
 
 ### Connect your code
 
@@ -185,7 +186,8 @@ Open **Settings** under your name at the bottom left of the Analysis page (`/adm
 - **Connectors**: add, test, enable or disable, rotate or revoke secrets, choose exposed tables and columns (default deny), approve a source for the cloud model.
 - **Users and access**: invite users, set a role, add per-user limits (actions, sources), map a person to their database role, and preview exactly what their agent can reach. Table and column access is not set here: the database admin controls it through the privileges of the credentials set under Connectors. Per-person database grants apply only in impersonate or mirror mode, with the person mapped to a database role.
 - **Roles**: the permission matrix.
-- **Data dictionary**: every table of a connected warehouse in one list, with a warehouse and schema switch. Click a table to open its drawer: description, Draft or Approved status, and per-column notes, PII flags and scope. **Data scope** picks the schema and table combinations agents may read (default deny). Agents write plain table names, so one name can come from one schema only. NeoCortex adds the schema to the SQL itself. Agents analyse one warehouse at a time: use **Use for analysis** to pick it.
+- **Data dictionary**: every table of a connected warehouse in one list, with a warehouse and schema switch. Click a table to open its drawer: description, Draft or Approved status, and per-column notes and PII flags. It shows what is in scope. Scope is set under **Connections**. Agents analyse one warehouse at a time: use **Use for analysis** to pick it.
+- **Data scope** (**Connections**, open a warehouse): tick the tables and columns agents may read (default deny). Regular expressions, such as `_archive$`, hide tables even when ticked, including ones added later. Agents write plain table names, so one name can come from one schema only. NeoCortex adds the schema to the SQL itself.
 - **Metric definitions**: business areas as tabs, with metrics under each. Metric names are unique. Agents use approved metrics only. Editing an approved metric's wording without the approve permission sends it back to Draft.
 - **Drafting a table's dictionary** (Data dictionary, open a table): **Draft from database sample** reads 100 rows with a read-only SELECT query, **Upload dictionary** takes a dictionary, a document or an export of that table. A dictionary can only be drafted for a table in a connected, enabled warehouse, and a file about another table is refused. With data, the model drafts descriptions from a per-column summary, never the rows. Values are withheld for columns that look like personal data. Drafts wait for approval as usual. Needs a model key.
 - **Uploading existing documents** (admin or steward, on both pages): PDF, XLSX, XLS, PPTX, PPT, DOCX, CSV, TSV, TXT, MD, YAML and JSON, up to 50 MB (YAML and JSON up to 3 MB). Up to 50,000 rows are read from a spreadsheet or CSV, and a model reads the first 120,000 characters of other files. Spreadsheets, CSV, YAML and JSON with recognisable headers are read on the server with no model. Other files need a model key: the text is redacted, then sent to the model. Everything becomes a draft that a person approves or rejects, and agents never see drafts. Files are not stored. If a warehouse is not approved for the cloud model, its table names are never sent to it. Scanned (image-only) pages are not read.

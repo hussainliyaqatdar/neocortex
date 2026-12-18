@@ -45,16 +45,10 @@ const DraftRestore: FC = () => {
 };
 
 /* ================================================================ welcome */
-const QUESTION = "Which customer segment has the highest repeat purchase rate?";
-const TAGS = ["Funnel", "Voice of customer", "Segments"];
 
 const Welcome: FC<{ cfg: Config; canRun: boolean }> = ({ cfg, canRun }) => {
   const aui = useAui();
-  const items = [
-    // three starting points: a funnel hypothesis, a voice-of-customer hypothesis, and a plain question about the data
-    ...cfg.examples.slice(0, 2).map((text, i) => ({ text, tag: TAGS[i] })),
-    ...(cfg.llm_mode === "live" ? [{ text: QUESTION, tag: "Ask your data" }] : []),
-  ];
+  const items = cfg.suggestions;
   return (
     <section className="nc-welcome">
       <h1>What would you like to find out?</h1>

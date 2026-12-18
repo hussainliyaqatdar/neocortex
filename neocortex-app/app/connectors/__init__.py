@@ -3,6 +3,8 @@ except to the adapter that needs them (FR-C2)."""
 from __future__ import annotations
 
 import json
+import re
+import logging
 import time
 from datetime import datetime, timezone
 
@@ -14,6 +16,7 @@ from .acme_demo import AcmeDemo
 from .base import Connector, ConnectorError, PlannedConnector
 from .demo_warehouse import DemoWarehouse
 from .freshbite_demo import FreshBiteDemo
+from .wwi_sample import WwiSample
 from .github import GitHubRepo
 from .granola import Granola
 from .hotjar import Hotjar
@@ -23,7 +26,10 @@ from .snowflake import Snowflake
 from .zendesk import Zendesk
 
 REGISTRY: dict[str, type[Connector]] = {c.kind: c for c in (
-    DemoWarehouse, Postgres, Snowflake, Mixpanel, Amplitude, Zendesk, Hotjar, Granola, AcmeDemo, FreshBiteDemo, GitHubRepo)}
+    DemoWarehouse, Postgres, Snowflake, Mixpanel, Amplitude, Zendesk, Hotjar, Granola, AcmeDemo, FreshBiteDemo, GitHubRepo,
+    WwiSample)}
+
+log = logging.getLogger("neocortex.connectors")
 
 PLANNED = [
     PlannedConnector("redshift", "AWS Redshift", "sql", 2, "Wave 2."),
@@ -38,7 +44,8 @@ CATEGORIES = {"sql": "Databases and warehouses", "clickstream": "Clickstream eve
 
 
 def catalog() -> list[dict]:
-    return [c.meta() for c in REGISTRY.values() if not c.builtin] + [p.meta() for p in PLANNED]
+    hidden = OLD_DEMO_WAREHOUSES if settings.wwi_database_url else ()      # the sample replaces them
+    return [c.meta() for c in REGISTRY.values() if not c.builtin and c.kind not in hidden] + [p.meta() for p in PLANNED]
 
 
 def _split(kind: str, values: dict) -> tuple[dict, dict]:
@@ -85,7 +92,7 @@ def public(rec: dict) -> dict:
     """Safe to send to a browser. No secret values, only whether each is set."""
     cls = REGISTRY.get(rec["kind"])
     sec = json.loads(security.decrypt(rec.get("secret_enc")) or "{}")
-    exp = appdb.jloads(rec["exposure_json"])
+    exp = exposure_of(rec)
     return {
         "id": rec["id"], "kind": rec["kind"], "name": rec["name"], "category": cls.category if cls else "?",
         "label": cls.label if cls else rec["kind"], "backing": cls.backing if cls else "",
@@ -138,7 +145,7 @@ def is_synthetic(rec: dict) -> bool:
     """Synthetic data may be used with a cloud model without approval (FR-S8)."""
     if rec["kind"] == "demo_warehouse":
         return settings.data_database_url.startswith("sqlite")
-    if rec["kind"] in ("acme_demo", "freshbite_demo"):
+    if rec["kind"] in ("acme_demo", "freshbite_demo", "wwi_sample"):
         return True
     if rec["kind"] == "granola":
         return not json.loads(security.decrypt(rec.get("secret_enc")) or "{}").get("api_key")
@@ -341,17 +348,62 @@ def catalog_of(rec: dict, refresh: bool = False) -> dict[str, dict[str, list[dic
     return cat
 
 
-def scope_of(rec: dict) -> list[dict]:
-    """The current scope as a list of {schema, table, columns}. Plain name -> schema comes from the config."""
+def selection_of(rec: dict) -> list[dict]:
+    """What a person ticked, as a list of {schema, table, columns}. Plain name -> schema comes from the config."""
     home = home_schema(rec)
     ts = appdb.jloads(rec["config_json"]).get("table_schemas") or {}
     return [{"schema": ts.get(t, home), "table": t, "columns": cols}
             for t, cols in appdb.jloads(rec["exposure_json"]).items()]
 
 
-def set_scope(cid: str, selection: list[dict]) -> dict:
+def scope_of(rec: dict) -> list[dict]:
+    """What agents may use: the ticked tables, less any that an exclusion pattern matches."""
+    patterns = exclude_patterns(rec)
+    return [s for s in selection_of(rec) if not excluded_by(patterns, s["schema"], s["table"])]
+
+
+def exposure_of(rec: dict) -> dict[str, list[str]]:
+    """{table: columns} in scope. Use this, not the stored ticks, wherever access is decided."""
+    return {s["table"]: s["columns"] for s in scope_of(rec)}
+
+
+# ---------------------------------------------------------------- exclusion patterns
+MAX_PATTERNS, MAX_PATTERN_LEN = 20, 100
+_REPEATED_GROUP = re.compile(r"\([^()]*[*+{][^()]*\)\s*[*+{]")      # (a+)+ can take forever to not match
+
+
+def exclude_patterns(rec: dict) -> list[str]:
+    return appdb.jloads(rec["config_json"]).get("exclude_tables") or []
+
+
+def clean_patterns(patterns: list[str]) -> list[str]:
+    out = list(dict.fromkeys(p.strip() for p in patterns or [] if p and p.strip()))
+    if len(out) > MAX_PATTERNS:
+        raise ConnectorError(f"Use at most {MAX_PATTERNS} exclusion patterns.")
+    for p in out:
+        if len(p) > MAX_PATTERN_LEN:
+            raise ConnectorError(f"An exclusion pattern can be up to {MAX_PATTERN_LEN} characters.")
+        if _REPEATED_GROUP.search(p):
+            raise ConnectorError(f"'{p}' repeats a group that already repeats, which can stall matching. Simplify it.")
+        try:
+            re.compile(p)
+        except re.error as e:
+            raise ConnectorError(f"'{p}' is not a valid regular expression: {e}.") from e
+    return out
+
+
+def excluded_by(patterns: list[str], schema: str, table: str) -> str:
+    """The first pattern that matches the table name or schema.table (ignoring case), or "" when none does."""
+    for p in patterns:
+        if re.search(p, table, re.I) or re.search(p, f"{schema}.{table}", re.I):
+            return p
+    return ""
+
+
+def set_scope(cid: str, selection: list[dict], exclude: list[str] | None = None) -> dict:
     """Choose which schema x table combinations (and columns) agents may use. Default deny: anything not listed
-    is invisible. Queries use plain table names, so a table name can come from one schema only."""
+    is invisible. Queries use plain table names, so a table name can come from one schema only.
+    exclude: regular expressions for tables that stay hidden even when ticked. None keeps the current ones."""
     rec = get(cid)
     if not rec or not REGISTRY.get(rec["kind"]) or REGISTRY[rec["kind"]].category != "sql":
         raise ConnectorError("Only database connectors have a data scope.")
@@ -385,6 +437,8 @@ def set_scope(cid: str, selection: list[dict]) -> dict:
         cfg["table_schemas"] = table_schemas
     else:
         cfg.pop("table_schemas", None)
+    if exclude is not None:
+        cfg["exclude_tables"] = clean_patterns(exclude)
     with appdb.engine().begin() as c:
         c.execute(update(appdb.connectors).where(appdb.connectors.c.id == cid).values(
             config_json=json.dumps(cfg), exposure_json=json.dumps(exposure)))
@@ -397,10 +451,47 @@ def base_ident_ok(name: str) -> bool:
     return bool(IDENT_RE.match(name or ""))
 
 
+OLD_DEMO_WAREHOUSES = ("demo_warehouse", "acme_demo", "freshbite_demo")
+
+
+def _ensure_wwi(org: str) -> None:
+    """The Wide World Importers sample replaces the earlier demo warehouses for this organization.
+    Nothing is removed until the sample answers, so a stopped database never leaves an organization with none."""
+    from .. import drafting, knowledge, ontology
+    if not any(r["kind"] == WwiSample.kind for r in list_all()):
+        cid = appdb.new_id()
+        with appdb.engine().begin() as c:
+            c.execute(insert(appdb.connectors).values(
+                id=cid, org_id=org, kind=WwiSample.kind, name=WwiSample.label, config_json="{}", enabled=True,
+                access_mode="manual", cloud_approved=True, exposure_json="{}",
+                created_at=datetime.now(timezone.utc), created_by="system"))
+        try:
+            catalog = catalog_of(get(cid), refresh=True)
+            set_scope(cid, [{"schema": s, "table": t, "columns": [col["name"] for col in cols]}
+                            for s in WwiSample.schemas for t, cols in catalog.get(s, {}).items()])
+        except Exception as e:  # noqa: BLE001 - the app still starts; the next start tries again
+            log.warning("The sample warehouse is not reachable (%s). Start it with: python engine/setup.py",
+                        type(e).__name__)
+            delete(cid)
+            return
+    for r in [r for r in list_all() if r["kind"] in OLD_DEMO_WAREHOUSES]:
+        log.info("Removing the old demo warehouse '%s'", r["name"])
+        delete(r["id"])
+        knowledge.delete_connector_entries(r["id"])
+        drafting.delete_connector(r["id"])
+        ontology.delete_connector(r["id"])
+    for r in list_all():        # the made-up call notes are about the old demo company
+        if r["kind"] == "granola" and r["enabled"] and is_synthetic(r):
+            set_enabled(r["id"], False)
+
+
 def ensure_builtin() -> None:
     """Give the organization in scope the demo warehouse, once, with everything exposed (it is synthetic).
     The platform's own Granola key is only ever attached to the default organization."""
     org = tenancy.require()
+    if settings.wwi_database_url:
+        _ensure_wwi(org)
+        return
     platform_key = settings.granola_api_key if org == appdb.get_setting("default_org") else ""
     if any(r["kind"] == "demo_warehouse" for r in list_all()):
         return
