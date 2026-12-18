@@ -266,8 +266,9 @@ button.row { cursor: pointer; } button.row:hover { background: var(--accent-tint
 /* ================================================================ sign-in screens (drawn by the shared script) */
 .authwrap { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 20px; background: var(--paper); }
 .authcard { width: min(400px, 100%); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 28px 28px 24px; }
-.authcard .brand { display: flex; align-items: center; gap: 10px; font-family: var(--serif); font-size: 19px; font-weight: 600; margin-bottom: 20px; color: var(--text); }
-.authcard .brand .mark { width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; color: var(--paper); font-weight: 700; font-size: 15px; background: var(--accent); } .authcard .brand b span { color: var(--accent); }
+.authcard .brand { display: flex; align-items: center; gap: 9px; font-family: var(--serif); font-size: 18px; font-weight: 600; letter-spacing: -.1px; margin-bottom: 20px; color: var(--accent); }
+.authcard .brand b { font-weight: 600; color: var(--text); }
+.authcard .brand .mark { flex: none; display: block; } .authcard .brand b span { color: var(--accent); }
 .authcard h2 { margin: 0 0 4px; font-family: var(--serif); font-size: 24px; font-weight: 600; letter-spacing: -.01em; }
 .authcard .mut, .authcard .help { color: var(--text-2); font-size: 13.5px; } .authcard .help { display: block; margin-top: 5px; font-size: 12px; }
 .authcard .fld { display: grid; gap: 6px; margin-top: 14px; font-size: 13px; font-weight: 500; color: var(--text-2); }

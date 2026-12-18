@@ -39,6 +39,15 @@ async function api(path, opts = {}) {
   return data;
 }
 
+/* A metric's value: one number as text, or the rows of its query as a small table. */
+function metricResult(r) {
+  const cell = (v) => typeof v === 'number' ? v.toLocaleString(undefined, { maximumFractionDigits: 2 }) : v ?? '';
+  if (!r.columns) return r.value == null ? 'No data' : esc(cell(r.value));
+  if (!r.rows.length) return 'No rows';
+  return `<div class="mresult"><table class="coltable"><tr>${r.columns.map(c => `<th>${esc(c)}</th>`).join('')}</tr>${r.rows.map(row =>
+    `<tr>${row.map(v => `<td>${esc(cell(v))}</td>`).join('')}</tr>`).join('')}</table></div>${r.truncated ? `<div class="sub2">First ${r.rows.length} rows.</div>` : ''}`;
+}
+
 /* ---------------------------------------------------------------- sign in, first-admin setup and passwords */
 const PW_HELP = '<span class="help">At least 10 characters with upper and lower case letters and a number.</span>';
 

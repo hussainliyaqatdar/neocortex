@@ -195,6 +195,15 @@ def _check_metric_fields(v: dict) -> dict:
     for k, hi in (("owner", 120), ("grain", 60), ("caveat", 1000)):
         if k in v:
             out[k] = (v[k] or "").strip()[:hi]
+    if "sql" in v:                                    # checked against the warehouse by the caller (metricsql)
+        q = (v["sql"] or "").strip()
+        if len(q) > 4000:
+            raise KnowledgeError("The SQL can be up to 4000 characters.")
+        out["sql"] = q or None
+        if not q:
+            out["connector_id"] = None
+        elif "connector_id" in v:
+            out["connector_id"] = v["connector_id"]
     if "status" in v:
         if v["status"] not in STATUSES:
             raise KnowledgeError("Status must be Draft or Approved.")
@@ -233,7 +242,7 @@ def update_metric(mid: str, v: dict, *, user_email: str | None, can_approve: boo
     if not can_approve:
         if f.get("status") == "Approved" and m["status"] != "Approved":
             raise KnowledgeError("Only someone with the approve permission can approve a metric.")
-        reworded = any(k in f and f[k] != m[k] for k in ("name", "definition", "grain", "caveat"))
+        reworded = any(k in f and f[k] != m[k] for k in ("name", "definition", "grain", "caveat", "sql"))
         if m["status"] == "Approved" and reworded:
             f["status"] = "Draft"              # new wording needs a fresh approval before agents use it
     with appdb.engine().begin() as c:
@@ -255,7 +264,7 @@ def approved_metrics() -> list[dict]:
     """What the agent is told: approved metrics with their business area."""
     areas = {a["id"]: a["name"] for a in _mine(appdb.metric_areas)}
     return [{"name": m["name"], "definition": m["definition"], "caveat": m["caveat"], "grain": m["grain"],
-             "area": areas.get(m["area_id"], "")}
+             "area": areas.get(m["area_id"], ""), "sql": m["sql"] or "", "connector_id": m["connector_id"] or ""}
             for m in _mine(appdb.metrics_table, order=appdb.metrics_table.c.name) if m["status"] == "Approved"]
 
 
@@ -280,6 +289,19 @@ def relationship_lines(cid: str | None, visible: set[str]) -> list[str]:
 
 
 # ------------------------------------------------------------------------------ first-run seed
+def _drop_seeded() -> None:
+    """Remove the shipped NovaCart metrics. Anything a person wrote or edited stays."""
+    from . import connectors
+    real = {r["id"] for r in connectors.list_all()}
+    for m in _mine(appdb.metrics_table):
+        if m["updated_by"] == "system" and m["connector_id"] not in real:
+            delete_metric(m["id"])
+    used = {m["area_id"] for m in _mine(appdb.metrics_table)}
+    with appdb.engine().begin() as c:
+        for a in _mine(appdb.metric_areas):
+            if a["created_by"] == "system" and a["id"] not in used:
+                c.execute(delete(appdb.metric_areas).where(appdb.metric_areas.c.id == a["id"]))
+
 _AREA_OF = {"shipping_step_abandonment": "Product", "checkout_conversion": "Product", "high_shipping_fee": "Product",
             "average_order_value": "Finance"}
 
@@ -288,7 +310,11 @@ def seed() -> None:
     """Fill the empty context layer of the organization in scope from the shipped YAML (the NovaCart demo).
     Never touches existing content."""
     from . import connectors
+    from .config import settings
     from .context import dictionary
+    if settings.wwi_database_url:          # the built-in metrics describe the old demo company, not this warehouse
+        _drop_seeded()
+        return
     d = dictionary()
     demo = next((r for r in connectors.list_all() if r["kind"] == "demo_warehouse"), None)
     if demo and not table_entries(demo["id"]):

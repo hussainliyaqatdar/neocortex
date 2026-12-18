@@ -127,7 +127,7 @@ def effective(user: dict) -> EffectivePolicy:
             sql_id = sql_rec["id"]
             home = connectors.home_schema(sql_rec)
             ts_map = appdb.jloads(sql_rec["config_json"]).get("table_schemas") or {}
-            exposure = appdb.jloads(sql_rec["exposure_json"])
+            exposure = connectors.exposure_of(sql_rec)
             schema = connectors.schema_of(sql_rec)
             for t, cols in exposure.items():
                 if t in schema:

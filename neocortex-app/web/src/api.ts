@@ -128,7 +128,7 @@ export type Me = {
 export type Config = {
   llm_mode: "live" | "fake";
   model: string;
-  examples: string[];
+  suggestions: { tag: string; text: string }[];
   runs_today: number;
   max_runs_per_day: number;
   user: Me["user"] & { internal: boolean };

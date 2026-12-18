@@ -1,0 +1,66 @@
+# NVIDIA Auto Ontology, run as a private engine behind NeoCortex. Set it up with: python setup.py
+#
+# Only two ports are published, both on this machine only. The engine trusts the user header NeoCortex
+# sends, so it must never be reachable from a network you do not control.
+# The upstream web app, pgAdmin and MCP server are not run: NeoCortex is the UI and the sign-in.
+name: neocortex-engine
+
+x-engine: &engine
+  image: auto-ontology:pinned
+  env_file: [.env]
+  environment:
+    POSTGRES_HOST: postgres
+    POSTGRES_PORT: "5432"
+    INGESTION_SERVICE_URL: http://ingestion:3002
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    env_file: [.env]
+    ports: ["127.0.0.1:5434:5432"]
+    volumes:
+      - engine_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  migrate:
+    <<: *engine
+    build:
+      context: .                      # adds patch_converter.py to the image setup.py built from the pinned source
+      dockerfile: Dockerfile
+    command: ["migrate"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *engine
+    restart: unless-stopped
+    ports: ["127.0.0.1:3001:3001"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      ingestion:
+        condition: service_started
+
+  ingestion:
+    <<: *engine
+    command: ["ingestion_service"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:3002/health/live', timeout=3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  engine_pg:

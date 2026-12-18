@@ -309,7 +309,7 @@ Sections.
 
 Questions. When spec.kind is "question", the person asked for an answer, not a verdict on a claim.
 - Verdict "Answered": the findings give the answer, computed from the approved metric definitions. "Cannot answer": a finding says the data is not connected, a metric is not defined as a business metric, a relationship between tables is unknown, or nothing could be queried. "Inconclusive": only part of the question could be answered; say which part.
-- headline: for "Answered", the answer in one sentence with its key numbers. For "Cannot answer", what is missing and what the person can do, for example connect the events data, define the metric in the Metrics tab, or confirm how two tables relate. Name the missing thing in the person's own words, for example "D60 retention is not defined as a business metric".
+- headline: for "Answered", the answer in one sentence with its key numbers. For "Cannot answer", what is missing and what the person can do, for example connect the events data, define the metric under Metric definitions, or confirm how two tables relate. Name the missing thing in the person's own words, for example "D60 retention is not defined as a business metric".
 - For "Cannot answer", state no number that would answer the question, make no claims about it, and do not offer a similar metric as a stand-in. A number from a different source or definition is not an answer.
 - For "Answered", show the groups side by side with the counts behind each rate, and say which definition was used. Mention the data period.
 - Set sizing.can_size to false with the reason "This is a question, not a hypothesis about a problem." Recommendations may be empty; add one only when it tells the person how to close a gap. Triangulation may be empty.

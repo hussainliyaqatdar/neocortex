@@ -1,6 +1,6 @@
 /* The Data model page: what NeoCortex inferred from a warehouse and its instrumentation code.
    Loaded after admin.js. All dynamic text goes through esc() before it is placed into HTML. */
-PAGES.splice(PAGES.findIndex(p => p[0] === 'dictionary') + 1, 0, ['model', 'Data model', 'edit_dictionary', 'network']);
+PAGES.splice(PAGES.findIndex(p => p[0] === 'dictionary'), 0, ['model', 'Data model', 'edit_dictionary', 'network']);
 
 let DM = null;       // { info, wid, data, tab, filter }
 let DM_TIMER = null;
@@ -16,8 +16,7 @@ ROUTES.model = async () => {
   DM = { info, wid: pick ? pick.id : null, data: null, tab: keep ? DM.tab : 'map', filter: '' };
   if (!pick) {
     $('#page').innerHTML = head('Data model', 'What NeoCortex understands about your data.') +
-      `<div class="panel empty">No warehouse is connected yet.<br><br>${info.can_connect ? '<a class="btn primary" href="#connectors">Connect a warehouse</a>' : 'Ask an admin to connect one.'}
-       <br><br><span class="sub2">To try it first, add the ACME insurance demo warehouse under Connectors.</span></div>`;
+      `<div class="panel empty">No warehouse is connected yet.<br><br>${info.can_connect ? '<a class="btn primary" href="#connectors">Connect a warehouse</a>' : 'Ask an admin to connect one.'}</div>`;
     return;
   }
   await dmLoad();
@@ -68,23 +67,22 @@ function dmDraw() {
   const sum = run?.summary || {};
   const open = d.questions.length;
   const tabs = [['map', 'Map'], ['entities', `Entities (${d.tables.length})`], ['relationships', `Relationships (${d.relationships.length})`],
-    ['events', `Events (${d.events.length})`], ['metrics', `Metrics (${d.metrics.length})`], ['questions', `Open questions (${open})`]];
+    ['events', `Events (${d.events.length})`], ['questions', `Open questions (${open})`]];
   $('#page').innerHTML = head('Data model', 'What NeoCortex understands about your data. Your data stays in the warehouse and is queried live. Everything inferred is a draft until you approve it.',
     `<button class="btn primary" id="dm-infer" ${running || !wh.enabled ? 'disabled' : ''}>${d.tables.length ? 'Infer again' : 'Infer data model'}</button>`) +
     `<div class="toolbar"><label class="fld">Warehouse<select id="dm-wh">${DM.info.warehouses.map(w => `<option value="${esc(w.id)}" ${w.id === DM.wid ? 'selected' : ''}>${esc(w.name)}${w.enabled ? '' : ' (disabled)'}</option>`).join('')}</select></label>
       <div class="grow"></div><span class="sub2">${run?.finished_at ? `Inferred ${esc(ago(run.finished_at))} by ${esc(run.by)}` : ''}</span></div>` +
-    dmCode(wh) +
     (running ? `<div class="note"><b>Inferring…</b> <span id="dm-progress">${esc(run.message)}</span></div>` : '') +
     (run?.status === 'failed' ? `<div class="notebad">${esc(run.message)}</div>` : '') +
     (run?.status === 'done' && sum.notes?.length ? `<div class="note">${sum.notes.map(esc).join('<br>')}</div>` : '') +
     (d.tables.length ? `<div class="tabstrip" role="tablist">${tabs.map(([k, l]) => `<button role="tab" data-tab="${k}" class="${DM.tab === k ? 'on' : ''}">${esc(l)}</button>`).join('')}</div><div id="dm-body"></div>`
-      : running ? '' : `<div class="panel empty">Nothing inferred yet. NeoCortex will read the ${wh.tables_in_scope} tables shared with it, work out keys and joins, explain the events and propose metrics.
-          ${wh.tables_in_scope ? '' : '<br><br><a class="btn" href="#dictionary">Choose which tables it may read</a>'}</div>`);
+      : running ? '' : `<div class="panel empty">Nothing inferred yet. NeoCortex will read the ${wh.tables_in_scope} tables shared with it, work out keys and joins, explain the events and draft metrics, which appear under Metric definitions.
+          ${wh.tables_in_scope ? '' : DM.info.can_connect ? '<br><br><button class="btn" id="dm-scope">Choose which tables it may read</button>' : '<br><br>Ask an admin to choose which tables it may read.'}</div>`);
   $('#dm-wh').onchange = async (e) => { DM.wid = e.target.value; DM.tab = 'map'; DM.filter = ''; clearTimeout(DM_TIMER); $('#page').innerHTML = '<p class="mut">Loading…</p>'; await dmLoad(); };
   $('#dm-infer').onclick = (e) => busy(e.currentTarget, 'Starting…', async () => { await api(`/api/admin/model/${DM.wid}/infer`, { method: 'POST' }); await dmLoad(); });
-  $('#dm-github') && ($('#dm-github').onclick = dmGithubForm);
+  $('#dm-scope') && ($('#dm-scope').onclick = () => openScope(DM.wid));
   $$('.tabstrip [data-tab]').forEach(b => b.onclick = () => { DM.tab = b.dataset.tab; DM.filter = ''; dmDraw(); });
-  if ($('#dm-body')) ({ map: dmMap, entities: dmEntities, relationships: dmRelationships, events: dmEvents, metrics: dmMetrics, questions: dmQuestions })[DM.tab]($('#dm-body'));
+  if ($('#dm-body')) ({ map: dmMap, entities: dmEntities, relationships: dmRelationships, events: dmEvents, questions: dmQuestions })[DM.tab]($('#dm-body'));
 }
 
 /* ---------------------------------------------------------------- connect GitHub */
@@ -213,19 +211,25 @@ function dmEntities(el) {
   el.wire();
 }
 
-function dmEntity(name) {
+function dmEntity(name, tab = 'columns') {
   const t = DM.data.tables.find(x => x.table === name); if (!t) return;
   const out = DM.data.relationships.filter(j => j.from_table === name), into = DM.data.relationships.filter(j => j.to_table === name && j.from_table !== name);
   const link = (j, other, label) => `<li><button class="authlink dm-go" data-t="${esc(other)}">${esc(label)}</button> ${pill(j.confidence, CONF[j.confidence])} ${j.status === 'Draft' ? '' : reviewPill(j.status)}</li>`;
-  const dr = openDrawer(frame(t.entity, `<span class="mono">${esc(t.schema)}.${esc(t.table)}</span>`, [], '', `
-    <p style="margin-top:0">${esc(t.description)}</p><p class="sub2">${esc(t.grain)}</p>
-    ${out.length ? `<h3 class="dm-h">Points to</h3><ul class="dm-links">${out.map(j => link(j, j.to_table, `${j.from_column} → ${j.to_table} (${j.cardinality})`)).join('')}</ul>` : ''}
-    ${into.length ? `<h3 class="dm-h">Pointed to by</h3><ul class="dm-links">${into.map(j => link(j, j.from_table, `${j.from_table}.${j.from_column}`)).join('')}</ul>` : ''}
-    <h3 class="dm-h">Columns</h3><table class="coltable"><tr><th>Column</th><th style="width:52%">Meaning</th><th>Profile</th></tr>
+  const panes = {
+    columns: () => `<table class="coltable"><tr><th>Column</th><th style="width:52%">Meaning</th><th>Profile</th></tr>
       ${t.columns.map(c => `<tr><td><span class="tag">${esc(c.name)}</span><div class="sub2">${esc(c.business_name)}</div></td>
         <td>${esc(c.description)}${c.codes.length ? `<div class="sub2">Values: ${c.codes.map(esc).join(', ')}</div>` : ''}</td>
-        <td class="sub2">${esc(c.semantic_type)}${c.pii ? ' ' + pill('PII', 'warn') : ''}<br>${c.null_pct == null ? '' : `${c.null_pct}% empty`}${c.distinct == null ? '' : `<br>${fmt(c.distinct)} distinct`}</td></tr>`).join('')}</table>
+        <td class="sub2">${esc(c.semantic_type)}${c.pii ? ' ' + pill('PII', 'warn') : ''}<br>${c.null_pct == null ? '' : `${c.null_pct}% empty`}${c.distinct == null ? '' : `<br>${fmt(c.distinct)} distinct`}</td></tr>`).join('')}</table>`,
+    out: () => out.length ? `<ul class="dm-links">${out.map(j => link(j, j.to_table, `${j.from_column} → ${j.to_table} (${j.cardinality})`)).join('')}</ul>`
+      : '<div class="empty">This table points to no other table.</div>',
+    into: () => into.length ? `<ul class="dm-links">${into.map(j => link(j, j.from_table, `${j.from_table}.${j.from_column}`)).join('')}</ul>`
+      : '<div class="empty">No other table points to this one.</div>',
+  };
+  const tabs = [['columns', `Columns (${t.columns.length})`], ['out', `Points to (${out.length})`], ['into', `Pointed to by (${into.length})`]];
+  const sub = `<span class="mono">${esc(t.schema)}.${esc(t.table)}</span><span class="d-desc">${esc(t.description)}</span>${t.description.includes(t.grain) ? '' : `<span class="d-grain">${esc(t.grain)}</span>`}`;
+  const dr = openDrawer(frame(t.entity, sub, tabs, tab, `${panes[tab]()}
     <div class="btnrow d-actions"><a class="btn primary" href="#dictionary">Edit and approve in Data dictionary</a><button class="btn" data-act="close">Close</button></div>`));
+  $$('[data-tab]', dr).forEach(b => b.onclick = () => dmEntity(name, b.dataset.tab));
   $$('.dm-go', dr).forEach(b => b.onclick = () => dmEntity(b.dataset.t));
 }
 
@@ -244,7 +248,11 @@ function dmRelationships(el) {
 }
 
 /* ---------------------------------------------------------------- events */
-function dmEvents(el) {
+function dmEvents(body) {
+  // Event meaning comes from the code that fires it, so connecting that code sits with the events.
+  body.innerHTML = dmCode(DM.info.warehouses.find(w => w.id === DM.wid)) + '<div id="dm-events"></div>';
+  $('#dm-github') && ($('#dm-github').onclick = dmGithubForm);
+  const el = $('#dm-events');
   if (!DM.data.events.length) { el.innerHTML = '<div class="panel empty">No product events found. NeoCortex looks for a table with an event name and a time column, and for tracking calls in connected code.</div>'; return; }
   el.wire = () => $$('tr[data-e]', el).forEach(r => { r.onclick = () => dmEvent(r.dataset.e); r.onkeydown = (e) => e.key === 'Enter' && dmEvent(r.dataset.e); });
   dmSearch(el, DM.data.events, e => `${e.name} ${e.meaning} ${e.refs.map(r => r.file).join(' ')}`, e => `<tr class="click" data-e="${esc(e.name)}" tabindex="0">
@@ -276,27 +284,7 @@ function dmEvent(name) {
   $('#ev-save', dr).onclick = save('Draft');
 }
 
-/* ---------------------------------------------------------------- metrics and questions */
-function dmMetrics(el) {
-  if (!DM.data.metrics.length) { el.innerHTML = '<div class="panel empty">No metrics could be inferred from this warehouse.</div>'; return; }
-  el.wire = () => {
-    $$('[data-run]', el).forEach(b => b.onclick = () => busy(b, 'Querying…', async () => {
-      const r = await api(`/api/admin/model/${DM.wid}/metrics/${b.dataset.run}/value`, { method: 'POST' });
-      b.parentElement.querySelector('.dm-val').textContent = r.value == null ? 'No data' : r.value.toLocaleString(undefined, { maximumFractionDigits: 2 });
-    }));
-    $$('[data-ok]', el).forEach(b => b.onclick = () => busy(b, '…', async () => {
-      await api(`/api/admin/metrics/${b.dataset.ok}`, { method: 'PATCH', body: { status: 'Approved' } });
-      toast('Metric approved'); DM.data = await api(`/api/admin/model/${DM.wid}`); const y = $('.scroller').scrollTop; dmDraw(); $('.scroller').scrollTop = y;
-    }));
-  };
-  dmSearch(el, DM.data.metrics, m => `${m.name} ${m.definition} ${m.sql}`, m => `<tr>
-      <td><b>${esc(m.name)}</b><div class="sub2">${esc(m.area)}</div></td><td class="desc">${esc(m.definition)}<pre class="dm-pre">${esc(m.sql)}</pre></td>
-      <td class="dm-act"><b class="dm-val"></b> <button class="btn sm" data-run="${esc(m.id)}">Run now</button></td>
-      <td class="dm-act">${reviewPill(m.status)}${m.status === 'Draft' && DM.info.can_approve ? `<br><button class="btn sm" data-ok="${esc(m.id)}">Approve</button>` : ''}</td></tr>`,
-    '<tr><th>Metric</th><th>Definition and formula</th><th>Live value</th><th>Status</th></tr>', 'No metric matches.');
-  el.wire();
-}
-
+/* ---------------------------------------------------------------- questions */
 function dmQuestions(el) {
   const q = DM.data.questions;
   el.innerHTML = q.length ? `<p class="sub2">NeoCortex could not settle these from the data and code. It does not guess.</p>

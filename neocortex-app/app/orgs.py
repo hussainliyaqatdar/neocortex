@@ -70,6 +70,18 @@ def add_demo_data(oid: str) -> None:
         knowledge.seed()
 
 
+def replace_old_demo_warehouses() -> None:
+    """Where the sample warehouse is set up, organizations still on an earlier demo warehouse move to it."""
+    if not settings.wwi_database_url:
+        return
+    for org in list_all():
+        if org["created_by"] == "eval":         # the evaluation suite's own fixtures, which nobody signs in to
+            continue
+        with tenancy.use(org["id"]):
+            if any(r["kind"] in connectors.OLD_DEMO_WAREHOUSES for r in connectors.list_all()):
+                add_demo_data(org["id"])
+
+
 def ensure_default(name: str) -> str:
     """The organization everything belonged to before there were organizations. Created once, and every existing
     row moves into it."""

@@ -450,9 +450,13 @@ def do_run_code(c: ToolCtx, code: str, names: tuple[str, ...]) -> str:
     run.emit("tool", name="run_code", status="done" if res["ok"] else "error", id=pid, label="Analyse with code",
              detail=res.get("error"))
     shown = redactor.text(out[:CODE_OUTPUT])
+    # a smaller model can take silent output for missing data and report that there is none
+    silent = {} if out.strip() or not res["ok"] else {
+        "note": "The script printed nothing, so you have seen no results. That does not mean there is no data. "
+                "Run it again and print() what you need."}
     return json.dumps({"python_id": pid, "ok": res["ok"], "stdout": shown, "truncated": len(out) > CODE_OUTPUT,
                        "error": redactor.text(res.get("error") or "") or None, "query_ids": used,
-                       "saved": sorted(run.saved)})
+                       "saved": sorted(run.saved), **silent})
 
 
 def make_run_code(names: tuple[str, ...]):

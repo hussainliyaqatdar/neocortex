@@ -17,7 +17,7 @@ def dictionary() -> dict:
 def schema_for_role(role, reflected: dict[str, list[dict]]) -> str:
     """Compact, role-filtered schema text for the model. Tables whose dictionary entry is a Draft are hidden;
     tables with no entry yet are shown as undocumented. Metrics are approved ones only."""
-    from . import knowledge
+    from . import connectors, knowledge, metricsql
     entries = knowledge.table_entries(role.sql_connector_id) if role.sql_connector_id else {}
     lines = []
     for t, cols in reflected.items():
@@ -45,16 +45,28 @@ def schema_for_role(role, reflected: dict[str, list[dict]]) -> str:
     metrics = knowledge.approved_metrics()
     if not metrics:
         lines.append("  (none defined yet)")
+    rec = connectors.get(role.sql_connector_id) if role.sql_connector_id else None
     for m in metrics:
         extra = f" Caveat: {m['caveat']}" if m["caveat"] else ""
         lines.append(f"  - {m['name']}{' (' + m['area'] + ')' if m['area'] else ''}: {' '.join(str(m['definition']).split())}{extra}")
-    from . import connectors
-    rec = connectors.get(role.sql_connector_id) if role.sql_connector_id else None
+        if m["sql"] and rec and m["connector_id"] == rec["id"]:
+            query = metricsql.for_agent(role, m["sql"], connectors.dialect_of(rec))
+            if query:
+                lines.append(f"    Reference SQL (start from this; change only filters, grouping and dates): {query}")
+            else:
+                lines.append("    (Its reference SQL reads data this person cannot see. Do not reconstruct it.)")
     if rec and rec["kind"] == "demo_warehouse":          # these notes describe the demo company only
         lines.append("")
         lines.append("BUSINESS NOTES:")
         for n in dictionary()["business_notes"]:
             lines.append(f"  - {n}")
+    elif rec and rec["kind"] == "wwi_sample":
+        lines += ["", "BUSINESS NOTES:"] + [f"  - {n}" for n in (
+            "Wide World Importers is a wholesale distributor. Its data runs from 2013-01-01 to 2016-05-31, so treat "
+            "2016-05-31 as today.",
+            "Amounts are in US dollars. invoicelines.extendedprice includes tax, and invoicelines.lineprofit is profit "
+            "before tax.",
+            "Tables ending in _archive hold earlier versions of records. Do not count them as current records.")]
     elif rec and rec["kind"] == "freshbite_demo":
         from . import freshbite
         lines += ["", "BUSINESS NOTES:"] + [f"  - {n}" for n in freshbite.NOTES]

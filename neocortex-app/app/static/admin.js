@@ -1,10 +1,10 @@
 // NeoCortex Admin. Same shell as the Analysis page. All dynamic text goes through esc() before it is placed into HTML.
 let CFG, PERMS;
-// The order here is the order in the side rail. model.js adds Data model after Data dictionaries.
+// The order here is the order in the side rail. model.js adds Data model before Data dictionaries.
 const PAGES = [
-  ['connectors', 'Connections', 'manage_connectors', 'plug'],
-  ['dictionary', 'Data dictionaries', 'edit_dictionary', 'book'],
   ['metrics', 'Metric definitions', 'edit_dictionary', 'sigma'],
+  ['dictionary', 'Data dictionaries', 'edit_dictionary', 'book'],
+  ['connectors', 'Connections', 'manage_connectors', 'plug'],
   ['users', 'Users and access', 'manage_users', 'users'],
 ];
 const ROUTES = {};
@@ -44,6 +44,8 @@ const SOURCE_LABELS = [['sql', 'Query the warehouse'], ['calls', 'Search call no
   ['support', 'Search support tickets (Zendesk)'], ['recordings', 'Search survey feedback (Hotjar)']];
 let CONN = { list: [], catalog: [], categories: {}, cloud: false, redirect: '', redirectProblem: '' };
 let CUR = null;   // { id, tab }
+let OPEN_SCOPE = null;   // a warehouse whose Data scope tab opens once Connections is drawn
+function openScope(cid) { OPEN_SCOPE = cid; if (location.hash === '#connectors') route(); else location.hash = '#connectors'; }
 
 const connStatus = (c) => !c.enabled ? pill('Disabled', 'gray') : c.auth && c.oauth.needs_reconnect ? pill('Reconnect needed', 'bad') : c.auth && !c.oauth.connected ? pill('Not connected', 'gray') : c.last_test_ok === true ? pill('Connected', 'ok') : c.last_test_ok === false ? pill('Test failed', 'bad') : pill('Not tested', 'gray');
 const connFlags = (c) => (CONN.cloud && !c.synthetic && !c.cloud_approved ? ' ' + pill('Needs cloud approval', 'warn') : '') + (c.synthetic ? ' ' + pill('Synthetic data', 'info') : '');
@@ -53,7 +55,7 @@ async function loadConnectors() {
   CONN = { list: d.connectors, catalog: d.catalog, categories: d.categories, cloud: d.cloud_mode, redirect: d.redirect_uri, redirectProblem: d.redirect_problem };
 }
 
-const connSummary = (c) => c.category === 'sql' ? `Access: ${esc(c.access_mode)}<br>${c.exposed_tables} tables, ${c.exposed_columns} columns exposed`
+const connSummary = (c) => c.category === 'sql' ? `Access: ${esc(c.access_mode)}<br>${c.exposed_tables} tables, ${c.exposed_columns} columns in scope`
   : c.auth ? (c.oauth.connected ? `Connected by ${esc(c.oauth.connected_by || 'an admin')}<br>Read only${c.primary ? ', used for analysis' : ''}` : 'Sign in to use this source') : '';
 
 const OAUTH_RESULT = {
@@ -84,16 +86,17 @@ ROUTES.connectors = async () => {
   const issues = await api('/api/me').then(m => m.notes || []).catch(() => []);
   const groups = {};
   CONN.list.forEach(c => (groups[c.category] ||= []).push(c));
-  const rows = Object.entries(groups).map(([cat, items]) => `<div class="tblwrap"><div class="cap">${esc(CONN.categories[cat] || cat)}</div><table class="dt">
+  const rows = Object.entries(groups).map(([cat, items]) => `<div class="tblwrap"><div class="cap">${esc(CONN.categories[cat] || cat)}</div><table class="dt conns"><colgroup><col style="width:41%"><col style="width:33%"><col style="width:26%"></colgroup>
     ${items.map(c => `<tr class="click" data-id="${esc(c.id)}"><td><b>${esc(c.name)}</b><div class="sub2">${esc(c.label)}${c.backing ? ' &middot; ' + esc(c.backing) : ''}</div></td>
-      <td>${connStatus(c)}${connFlags(c)}</td><td class="sub2">${connSummary(c)}</td></tr>`).join('')}</table></div>`).join('');
+      <td><div class="conn-tags">${connStatus(c)}${connFlags(c)}</div></td><td class="sub2">${connSummary(c)}</td></tr>`).join('')}</table></div>`).join('');
   const planned = CONN.catalog.filter(c => c.status === 'planned');
-  $('#page').innerHTML = head('Connections', 'Agents can only reach what you connect here, and only the tables and columns you expose. Secrets are encrypted and never shown again.',
+  $('#page').innerHTML = head('Connections', 'Agents can only reach what you connect here, and only the tables and columns in scope. Secrets are encrypted and never shown again.',
     '<button class="btn primary" id="addc">Add connector</button>') + issues.map(n => `<div class="notewarn">${esc(n)}</div>`).join('') + (rows || '<div class="panel empty">No connectors yet.</div>') +
     `<div class="panel"><h2>Planned</h2><p class="mut" style="margin:2px 0 10px">Not built yet.</p><div class="btnrow">${planned.map(p => pill(`${p.label} (wave ${p.wave})`, 'gray')).join(' ')}</div></div>`;
   $('#addc').onclick = openAdd;
   $$('tr.click[data-id]').forEach(r => r.onclick = () => openConn(r.dataset.id, 'settings'));
   oauthReturn();
+  if (OPEN_SCOPE) { const id = OPEN_SCOPE; OPEN_SCOPE = null; openConn(id, 'scope'); }
 };
 
 function openAdd() {
@@ -135,7 +138,7 @@ function addForm(kind) {
     <label class="fld">Name *<input id="c-name" value="${esc(c.label)}" autocomplete="off"></label>
     ${c.fields.map(f => fieldHtml(f, null)).join('')}
     ${c.capabilities.rbac_introspection || c.capabilities.impersonation ? `<label class="fld">How should user access be applied?<select id="c-mode">${modesFor(c.capabilities).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select>
-      <span class="help">You can change this later. Nothing is exposed to agents until you choose tables and columns.</span></label>` : ''}
+      <span class="help">You can change this later. Agents read nothing until you choose tables under Data scope.</span></label>` : ''}
     <div class="formerr" id="c-err"></div>
     <div class="btnrow"><button class="btn primary" id="c-save">Create connector</button><button class="btn" id="c-back">Back</button></div></div>`;
   const dr = openDrawer(frame(`Add ${c.label}`, esc(c.category), [], '', body));
@@ -144,7 +147,7 @@ function addForm(kind) {
     try {
       const rec = await api('/api/admin/connectors', { method: 'POST', body: { kind, name: $('#c-name').value, values: collect(dr), access_mode: $('#c-mode')?.value || 'manual' } });
       toast(rec.auth ? 'Connector created. Now choose Connect.' : rec.category === 'code' ? 'Connector created. Test it, then infer the data model again.'
-        : rec.synthetic && rec.exposed_tables ? 'Demo warehouse added. Open Data model to infer it.' : 'Connector created. Test it, then choose what to expose.');
+        : rec.synthetic && rec.exposed_tables ? 'Demo warehouse added. Open Data model to infer it.' : 'Connector created. Test it, then choose what agents may read under Data scope.');
       await ROUTES.connectors(); openConn(rec.id, 'settings');
     } catch (x) { $('#c-err').textContent = x.message; }
   });
@@ -153,13 +156,12 @@ function addForm(kind) {
 function openConn(id, tab) {
   const rec = CONN.list.find(c => c.id === id); if (!rec) return;
   CUR = { id, tab };
-  const tabs = [['settings', 'Settings'], ['exposure', `Data exposed`], ['cloud', 'Cloud model']];
-  const dr = openDrawer(frame(rec.name, `${esc(rec.label)} &middot; ${connStatus(rec)}`, rec.category === 'sql' ? tabs : tabs.filter(t => t[0] !== 'exposure'), tab, '<p class="mut">Loading…</p>'));
-  $$('[data-tab]', dr).forEach(b => b.onclick = () => openConn(id, b.dataset.tab));
+  const tabs = [['settings', 'Settings'], ['scope', 'Data scope']];
+  const dr = openDrawer(frame(rec.name, `${esc(rec.label)} &middot; ${connStatus(rec)}`, rec.category === 'sql' ? tabs : [], tab, '<p class="mut">Loading…</p>'));
+  $$('[data-tab]', dr).forEach(b => b.onclick = () => (GUARD && GUARD()) ? toast('Save the data scope first, or close the panel to discard it.', true) : openConn(id, b.dataset.tab));
   const body = $('.d-bd', dr);
-  if (tab === 'settings') connSettings(rec, body);
-  else if (tab === 'exposure') connExposure(rec, body);
-  else connCloud(rec, body);
+  if (tab === 'scope') connScope(rec, body);
+  else connSettings(rec, body);
 }
 
 /* Sign-in status, the vendor-side setup steps and the Connect button for an OAuth connector. */
@@ -200,6 +202,7 @@ function wireOauth(rec, body, refresh) {
 function connSettings(rec, body) {
   const modes = modesFor(rec.capabilities);
   body.innerHTML = `<div class="formgrid">
+    ${cloudPanel(rec)}
     ${rec.builtin ? '<div class="note">Built-in connector. It reads the demo data and has no credentials.</div>' : ''}
     <label class="fld">Name<input id="c-name" value="${esc(rec.name)}" ${rec.builtin ? 'disabled' : ''}></label>
     ${rec.fields.map(f => fieldHtml(f, rec)).join('')}
@@ -216,6 +219,10 @@ function connSettings(rec, body) {
   </div>`;
   const refresh = async () => { await loadConnectors(); redrawList(); openConn(rec.id, 'settings'); };
   wireOauth(rec, body, refresh);
+  $('#cl-go')?.addEventListener('click', (e) => busy(e.currentTarget, '…', async () => {
+    await api(`/api/admin/connectors/${rec.id}/cloud-approval`, { method: 'POST', body: { approved: !rec.cloud_approved, accept_terms: !!$('#cl-ok')?.checked } });
+    toast(rec.cloud_approved ? 'Approval revoked' : 'Approved'); await refresh();
+  }));
   $('#c-save')?.addEventListener('click', (e) => busy(e.currentTarget, 'Saving…', async () => {
     try {
       await api(`/api/admin/connectors/${rec.id}`, { method: 'PATCH', body: { name: rec.builtin ? undefined : $('#c-name').value, values: collect(body, rec), access_mode: $('#c-mode')?.value } });
@@ -236,53 +243,115 @@ function connSettings(rec, body) {
     await api(`/api/admin/connectors/${rec.id}`, { method: 'PATCH', body: { clear_secrets: [b.dataset.revoke] } }); toast('Secret revoked'); await refresh();
   })));
 }
-async function redrawList() { if (location.hash.slice(1) === 'connectors' || !location.hash) { const keep = $('#drawer').innerHTML; await ROUTES.connectors(); $('#drawer').innerHTML = keep; $('#app').classList.add('drawer-open'); } }
+async function redrawList() { if (location.hash === '#connectors') { const keep = $('#drawer').innerHTML; await ROUTES.connectors(); $('#drawer').innerHTML = keep; $('#app').classList.add('drawer-open'); } }
 
-async function connExposure(rec, body) {
-  let schema, exposure;
-  try { const d = await api(`/api/admin/connectors/${rec.id}/schema`); schema = d.schema; exposure = d.exposure; }
+/* Which tables and columns agents may read. Default deny. A pattern hides a table even when it is ticked. */
+async function connScope(rec, body) {
+  let view;
+  try { view = await api(`/api/admin/dictionary/${rec.id}`); }
   catch (e) { body.innerHTML = `<div class="notebad">${esc(e.message)}</div><p class="mut">Fix the connection settings, then come back here.</p>`; return; }
-  const sel = {}; Object.entries(exposure).forEach(([t, cols]) => sel[t] = new Set(cols));
+  if (!body.isConnected) return;                        // another tab or connector was opened while this loaded
+  const tables = view.tables, key = (t) => `${t.schema}.${t.name}`, byKey = new Map(tables.map(t => [key(t), t]));
+  const names = (t) => t.columns.map(c => c.name);
+  // ticked columns by table. Tables a pattern hides stay ticked, so removing the pattern brings them back.
+  const sel = new Map(tables.filter(t => t.selected).map(t => [key(t), new Set(t.columns.filter(c => c.in_scope).map(c => c.name))]));
+  const open = new Set(view.schemas.filter(s => s.home || tables.some(t => t.schema === s.name && t.selected)).map(s => s.name));
+  let filter = view.exclude.join('\n'), hidden = new Set(tables.filter(t => t.excluded_by).map(key)), problem = '', timer, asked = 0;
+  const patterns = () => filter.split('\n').map(x => x.trim()).filter(Boolean);
+  const state = () => JSON.stringify([patterns(), [...sel].map(([k, v]) => [k, [...v].sort()]).sort()]);
+  const saved = state();
+  const readable = () => `${[...sel.keys()].filter(k => !hidden.has(k)).length} tables agents can read`;
+  const summary = () => {
+    if (problem) return `<span class="formerr">${esc(problem)}</span>`;
+    if (!patterns().length) return '';
+    const found = tables.map(key).filter(k => hidden.has(k));
+    return found.length ? `${found.length} ${found.length === 1 ? 'table matches' : 'tables match'}: ${found.slice(0, 8).map(esc).join(', ')}${found.length > 8 ? `, and ${found.length - 8} more` : ''}` : 'No table matches.';
+  };
+  // agents write plain table names, so a name can be ticked in one schema only
+  const taken = (t) => [...sel.keys()].some(k => k !== key(t) && byKey.get(k).name === t.name);
+  const clashes = () => {
+    const by = {}; sel.forEach((_, k) => { const t = byKey.get(k); (by[t.name] ||= []).push(t.schema); });
+    return Object.entries(by).filter(([, s]) => s.length > 1).map(([n, s]) => `'${esc(n)}' is ticked in ${s.map(esc).join(' and ')}. Untick all but one.`).join('<br>');
+  };
+  const tick = (t, on) => { if (!on) sel.delete(key(t)); else if (!taken(t)) sel.set(key(t), new Set(names(t))); };
+  const tableHtml = (t) => {
+    const k = key(t), cols = sel.get(k) || new Set();
+    return `<details class="sc-table ${hidden.has(k) ? 'excluded' : ''}" data-k="${esc(k)}" ${open.has(k) ? 'open' : ''}>
+      <summary><span class="chev">&#9656;</span><label class="sw" onclick="event.stopPropagation()"><input type="checkbox" data-t="${esc(k)}" aria-label="${esc(k)}" ${cols.size ? 'checked' : ''}></label>
+        <span class="tag">${esc(t.name)}</span><span class="sub2">${cols.size} of ${t.columns.length} columns</span><span class="sc-flag">${pill('Excluded by filter', 'gray')}</span></summary>
+      <div class="sc-cols">${t.columns.map(c => `<label><input type="checkbox" data-t="${esc(k)}" data-c="${esc(c.name)}" ${cols.has(c.name) ? 'checked' : ''}><span class="tag">${esc(c.name)}</span><span class="sub2">${esc(c.type || '')}</span></label>`).join('')}</div></details>`;
+  };
+  const schemaHtml = (sc) => {
+    const ts = tables.filter(t => t.schema === sc.name), n = ts.filter(t => sel.has(key(t))).length;
+    return `<details class="sc-schema" data-k="${esc(sc.name)}" ${open.has(sc.name) ? 'open' : ''}><summary><span class="chev">&#9656;</span><label class="sw" onclick="event.stopPropagation()"><input type="checkbox" data-s="${esc(sc.name)}" aria-label="All tables in ${esc(sc.name)}" ${n && n === ts.length ? 'checked' : ''}></label>
+      <b>${esc(sc.name)}</b>${sc.home ? ' <span class="sub2">default schema</span>' : ''}<span class="sub2">${n}/${ts.length} tables</span></summary>
+      <div class="rows">${ts.map(tableHtml).join('') || '<span class="sub2">No tables.</span>'}</div></details>`;
+  };
+  const paint = () => {                                 // after a preview: keep the cursor in the pattern box
+    if (!body.isConnected) return;
+    $('#sc-match', body).innerHTML = summary();
+    $('#sc-count', body).textContent = readable();
+    $$('.sc-table', body).forEach(d => d.classList.toggle('excluded', hidden.has(d.dataset.k)));
+  };
+  const preview = async () => {
+    const mine = ++asked;
+    try {
+      const r = await api(`/api/admin/dictionary/${rec.id}/exclusions/preview`, { method: 'POST', body: { exclude: patterns() } });
+      if (mine !== asked) return;
+      hidden = new Set(r.matches.map(m => `${m.schema}.${m.table}`)); problem = '';
+    } catch (x) { if (mine !== asked) return; problem = x.message; }
+    paint();
+  };
   const draw = () => {
-    body.innerHTML = `<p class="mut" style="margin-top:0">Default deny: agents see only the ticked tables and columns. Untick anything sensitive. Per-user masking is set under Users and access.</p>
-      <div class="btnrow" style="margin-bottom:8px"><button class="btn sm" id="x-all">Select all</button><button class="btn sm" id="x-none">Select none</button><span class="sub2" id="x-count"></span></div>
-      ${Object.entries(schema).map(([t, cols]) => { const n = (sel[t] || new Set()).size;
-        return `<details class="ev-item" style="margin:8px 0"><summary class="ev-h" style="cursor:pointer;list-style:none"><label class="sw" onclick="event.stopPropagation()"><input type="checkbox" data-t="${esc(t)}" ${n === cols.length ? 'checked' : ''}></label>
-          <span class="tt"><b>${esc(t)}</b> <span class="sub2">${n}/${cols.length} columns</span></span><span class="chev">&#9656;</span></summary>
-          <div class="ev-b" style="display:block"><table class="coltable">${cols.map(c => `<tr><td style="width:30px"><input type="checkbox" data-t="${esc(t)}" data-c="${esc(c.name)}" ${(sel[t] || new Set()).has(c.name) ? 'checked' : ''}></td><td><span class="tag">${esc(c.name)}</span></td><td class="sub2">${esc(c.type || '')}</td></tr>`).join('')}</table></div></details>`; }).join('')}
-      <div class="btnrow" style="margin-top:12px"><button class="btn primary" id="x-save">Save exposure</button></div>`;
-    $('#x-count').textContent = `${Object.values(sel).reduce((a, s) => a + s.size, 0)} columns exposed`;
-    $$('input[data-t]', body).forEach(i => i.onchange = () => {
-      const t = i.dataset.t, cols = schema[t].map(c => c.name);
-      if (i.dataset.c) { (sel[t] ||= new Set())[i.checked ? 'add' : 'delete'](i.dataset.c); } else sel[t] = new Set(i.checked ? cols : []);
-      const open = $$('details', body).map(d => d.open); draw(); $$('details', body).forEach((d, k) => d.open = open[k]);
+    const y = body.scrollTop;
+    body.innerHTML = `<p class="mut" style="margin-top:0">Default deny. Agents read only the ticked tables and columns. Agents write plain table names, so one table name can come from only one schema. Per-user masking is set under Users and access.</p>
+      <label class="fld">Exclude tables that match (one regular expression per line)
+        <textarea id="sc-exclude" class="mono" rows="3" placeholder="_archive$">${esc(filter)}</textarea>
+        <span class="help">For example <code>_archive$</code> hides every table whose name ends in _archive, including ones added later. It matches the table name or schema.table and ignores case. Excluded tables stay hidden even when ticked.</span></label>
+      <p class="sub2" id="sc-match" role="status">${summary()}</p>
+      ${clashes() ? `<div class="notebad">${clashes()}</div>` : ''}
+      <div class="btnrow"><button class="btn sm" id="sc-all">Select all</button><button class="btn sm" id="sc-none">Select none</button></div>
+      <div class="scope-tree">${view.schemas.map(schemaHtml).join('')}</div>
+      <div class="btnrow d-actions"><button class="btn primary" id="sc-save">Save scope</button><span class="sub2" id="sc-count">${readable()}</span></div>`;
+    body.scrollTop = y;
+    $('#sc-exclude', body).oninput = (e) => { filter = e.target.value; clearTimeout(timer); timer = setTimeout(preview, 300); };
+    $$('details', body).forEach(d => d.ontoggle = () => d.open ? open.add(d.dataset.k) : open.delete(d.dataset.k));
+    $$('input[data-t]:not([data-c])', body).forEach(i => {
+      const t = byKey.get(i.dataset.t), cols = sel.get(i.dataset.t);
+      i.indeterminate = !!cols && cols.size < t.columns.length;
+      i.onchange = () => { tick(t, i.checked); draw(); };
     });
-    $('#x-all').onclick = () => { Object.entries(schema).forEach(([t, cols]) => sel[t] = new Set(cols.map(c => c.name))); draw(); };
-    $('#x-none').onclick = () => { Object.keys(schema).forEach(t => sel[t] = new Set()); draw(); };
-    $('#x-save').onclick = (e) => busy(e.currentTarget, 'Saving…', async () => {
-      const out = {}; Object.entries(sel).forEach(([t, s]) => { if (s.size) out[t] = [...s]; });
-      await api(`/api/admin/connectors/${rec.id}/exposure`, { method: 'PUT', body: { exposure: out } });
-      toast('Exposure saved'); await loadConnectors(); redrawList();
+    $$('input[data-c]', body).forEach(i => i.onchange = () => {
+      const k = i.dataset.t, cols = sel.get(k) || new Set();
+      cols[i.checked ? 'add' : 'delete'](i.dataset.c);
+      if (cols.size) sel.set(k, cols); else sel.delete(k);
+      draw();
+    });
+    $$('input[data-s]', body).forEach(i => i.onchange = () => { tables.filter(t => t.schema === i.dataset.s).forEach(t => tick(t, i.checked)); draw(); });
+    $('#sc-all', body).onclick = () => { tables.forEach(t => tick(t, true)); draw(); };
+    $('#sc-none', body).onclick = () => { sel.clear(); draw(); };
+    $('#sc-save', body).onclick = (e) => busy(e.currentTarget, 'Saving…', async () => {
+      const list = tables.filter(t => sel.has(key(t))).map(t => {
+        const cols = sel.get(key(t));
+        return { schema_name: t.schema, table: t.name, columns: cols.size === t.columns.length ? null : names(t).filter(c => cols.has(c)) };
+      });
+      await api(`/api/admin/dictionary/${rec.id}/scope`, { method: 'PUT', body: { tables: list, exclude: patterns() } });
+      GUARD = null; toast('Data scope saved'); await loadConnectors(); await redrawList(); openConn(rec.id, 'scope');
     });
   };
   draw();
+  GUARD = () => body.isConnected && state() !== saved;
 }
 
-function connCloud(rec, body) {
-  const live = CONN.cloud;
-  body.innerHTML = `<div class="formgrid">
-    <p style="margin:0">${live ? 'A cloud model is on. Anything the agent reads from a connector is sent to the model provider after personal data is redacted.'
-      : 'The scripted demo model is on, so nothing leaves this server. This switch starts to matter when you add a model key.'}</p>
-    ${rec.synthetic ? '<div class="noteok">This connector holds synthetic demo data. No approval is needed.</div>' : `
-      <div class="${rec.cloud_approved ? 'noteok' : 'notewarn'}">${rec.cloud_approved ? 'Approved for use with the cloud model.' : 'Not approved. While a cloud model is on, agents cannot use this connector.'}</div>
-      <div class="panel" style="margin:0"><h2>Data-flow terms</h2><ul style="margin:6px 0;padding-left:20px;font-size:14px"><li>Query results and call excerpts from this source are sent to the model provider.</li>
-        <li>Personal data patterns (emails, phone numbers, IDs) are redacted first. Redaction can miss unusual formats.</li><li>Your provider's data-retention terms apply to what is sent.</li></ul>
-        ${rec.cloud_approved ? '' : '<label class="sw"><input type="checkbox" id="cl-ok"> I accept these terms for this connector</label>'}</div>
-      <div class="btnrow">${rec.cloud_approved ? '<button class="btn danger" id="cl-go">Revoke approval</button>' : '<button class="btn primary" id="cl-go">Approve for cloud model</button>'}</div>`}</div>`;
-  $('#cl-go')?.addEventListener('click', (e) => busy(e.currentTarget, '…', async () => {
-    await api(`/api/admin/connectors/${rec.id}/cloud-approval`, { method: 'POST', body: { approved: !rec.cloud_approved, accept_terms: !!$('#cl-ok')?.checked } });
-    toast(rec.cloud_approved ? 'Approval revoked' : 'Approved'); await loadConnectors(); redrawList(); openConn(rec.id, 'cloud');
-  }));
+/* A connector with real data needs one approval before anything from it goes to a cloud model. */
+function cloudPanel(rec) {
+  if (!CONN.cloud || rec.synthetic) return '';
+  if (rec.cloud_approved) return '<div class="noteok">Approved for the cloud model. <button class="authlink" id="cl-go" type="button">Revoke approval</button></div>';
+  return `<div class="notewarn"><b>Not approved for the cloud model.</b> Agents cannot use this connector until you approve it.
+    <ul style="margin:6px 0;padding-left:20px"><li>Query results and call excerpts from this source are sent to the model provider.</li>
+      <li>Personal data patterns (emails, phone numbers, IDs) are redacted first. Redaction can miss unusual formats.</li><li>Your provider's data-retention terms apply to what is sent.</li></ul>
+    <label class="sw"><input type="checkbox" id="cl-ok"> I accept these terms for this connector</label>
+    <div class="btnrow" style="margin-top:8px"><button class="btn" id="cl-go" type="button">Approve for cloud model</button></div></div>`;
 }
 
 /* ---------------------------------------------------------------- users and access */
@@ -466,7 +535,7 @@ function uploadDrawer({ title, sub, url, headers, documents, reload, extra = '' 
 }
 
 /* ---------------------------------------------------------------- data dictionary */
-// Every table in a list. Click one to open its dictionary in a drawer. Scope (what agents may read) is default deny.
+// Every table in a list. Click one to open its dictionary in a drawer. What agents may read is set under Connections.
 let DD = null;   // { warehouses, wid, data, schema }
 const ddKey = (t) => `${t.schema}.${t.name}`;
 const ddStatus = (t) => t.status === 'Approved' ? pill('Approved', 'ok') : t.status === 'Draft' ? pill('Draft', 'warn') : pill('Not documented', 'gray');
@@ -488,37 +557,43 @@ async function ddLoad(refresh) {
     ddShell(`<div class="notebad">${esc(e.message)}</div><p class="mut">Check the connection under Connections, then refresh.</p>`);
     return;
   }
-  if (!DD.data.schemas.find(s => s.name === DD.schema)) DD.schema = 'all';
+  if (!ddSchemas().find(s => s.name === DD.schema)) DD.schema = 'all';
   ddDraw();
 }
 
+// Tables outside the data scope are not listed here. The scope is chosen under Connections.
+const ddTables = () => DD.data.tables.filter(t => t.in_scope);
+const ddSchemas = () => DD.data.schemas.filter(s => ddTables().some(t => t.schema === s.name));
+
 function ddShell(inner) {
   const wh = DD.warehouses.find(x => x.id === DD.wid);
-  $('#page').innerHTML = head('Data dictionaries', 'Every table in the warehouse. Open one to describe it and choose what agents may read. Only approved tables and columns in scope reach the agent.',
-    `<button class="btn" id="dd-refresh">Refresh from warehouse</button><button class="btn primary" id="dd-scope">Data scope</button>`) +
+  $('#page').innerHTML = head('Data dictionaries', 'The tables in your data scope. Open one to describe it. The scope is set under Connections. Agents cannot see draft tables.',
+    `<button class="btn" id="dd-refresh">Refresh from warehouse</button>`) +
     `<div class="toolbar"><label class="fld">Warehouse<select id="dd-wh">${DD.warehouses.map(x => `<option value="${esc(x.id)}" ${x.id === DD.wid ? 'selected' : ''}>${esc(x.name)}${x.primary ? ' (used for analysis)' : ''}${x.enabled ? '' : ' (disabled)'}</option>`).join('')}</select></label>
-      ${DD.data ? `<label class="fld">Schema<select id="dd-sch"><option value="all">All schemas</option>${DD.data.schemas.map(s => `<option value="${esc(s.name)}" ${DD.schema === s.name ? 'selected' : ''}>${esc(s.name)}${s.home ? ' (default)' : ''} &middot; ${s.in_scope}/${s.tables} in scope</option>`).join('')}</select></label>` : ''}
+      ${DD.data ? `<label class="fld">Schema<select id="dd-sch"><option value="all">All schemas</option>${ddSchemas().map(s => `<option value="${esc(s.name)}" ${DD.schema === s.name ? 'selected' : ''}>${esc(s.name)}${s.home ? ' (default)' : ''} &middot; ${s.in_scope} ${s.in_scope === 1 ? 'table' : 'tables'}</option>`).join('')}</select></label>` : ''}
       <div class="grow"></div>
       <div class="btnrow">${wh.primary ? pill('Agents analyse this warehouse', 'ok') : (DD.data?.can_scope ? '<button class="btn" id="dd-primary">Use for analysis</button>' : '')}</div></div>` + inner;
   $('#dd-wh').onchange = (e) => { DD.wid = e.target.value; DD.schema = 'all'; DD.data = null; ddLoad(); };
   $('#dd-sch') && ($('#dd-sch').onchange = (e) => { DD.schema = e.target.value; ddDraw(); });
   $('#dd-refresh').onclick = () => ddLoad(true);
-  $('#dd-scope').onclick = ddScopeDrawer;
-  $('#dd-scope').disabled = !DD.data;
   $('#dd-primary') && ($('#dd-primary').onclick = (e) => busy(e.currentTarget, 'Saving…', async () => {
     await api(`/api/admin/connectors/${DD.wid}/primary`, { method: 'POST' }); toast('Agents will analyse this warehouse');
     DD.warehouses = (await api('/api/admin/dictionary/warehouses')).warehouses; ddLoad(); }));
 }
 
 function ddDraw() {
-  const tables = DD.data.tables.filter(t => DD.schema === 'all' || t.schema === DD.schema);
-  const waiting = DD.data.tables.filter(t => t.suggestion).length;
-  if (!tables.length) { ddShell('<div class="panel empty">This schema has no tables you can see.</div>'); return; }
+  const tables = ddTables().filter(t => DD.schema === 'all' || t.schema === DD.schema);
+  const waiting = ddTables().filter(t => t.suggestion).length;
+  if (!tables.length) {
+    ddShell(`<div class="panel empty">No tables are in the data scope yet.<br><br>${DD.data.can_scope ? '<button class="btn primary" id="dd-choose">Choose tables in Connections</button>' : 'Ask an admin to choose them under Connections.'}</div>`);
+    $('#dd-choose') && ($('#dd-choose').onclick = () => openScope(DD.wid));
+    return;
+  }
   ddShell(`${waiting ? `<div class="notewarn">${waiting} ${waiting === 1 ? 'table has a draft' : 'tables have drafts'} waiting for approval. Agents cannot see drafts.</div>` : ''}
-    <p class="sub2" style="margin:0 0 8px">${tables.filter(t => t.in_scope).length} of ${tables.length} tables in scope. A green dot means agents can read the table.</p>
+    <p class="sub2" style="margin:0 0 8px">${tables.length} ${tables.length === 1 ? 'table' : 'tables'} in scope.</p>
     <div class="tblwrap"><table class="dt tlist"><tr><th>Table</th><th>Schema</th><th>Description</th><th>Columns in scope</th><th>Status</th></tr>
       ${tables.map(t => `<tr class="click" data-k="${esc(ddKey(t))}" tabindex="0">
-        <td><span class="scope-dot ${t.in_scope ? 'in' : ''}"></span><b class="mono">${esc(t.name)}</b></td>
+        <td><b class="mono">${esc(t.name)}</b></td>
         <td><span class="tag">${esc(t.schema)}</span></td>
         <td class="desc">${t.description ? esc(t.description) : '<span class="sub2">No description yet</span>'}</td>
         <td class="sub2">${t.columns.filter(c => c.in_scope).length} of ${t.columns.length}</td>
@@ -533,44 +608,51 @@ function ddDraw() {
 function ddOpen(key) {
   const t = DD.data.tables.find(x => ddKey(x) === key); if (!t) return;
   const s = t.suggestion, can = DD.data.can_scope;
-  const d = { description: (s && s.description) || t.description, status: t.status === 'Undocumented' ? 'Draft' : t.status, in_scope: t.in_scope,
-    cols: Object.fromEntries(t.columns.map(c => { const sc = s?.columns[c.name]; return [c.name, { description: (sc && sc.description) || c.description, pii: c.pii || !!sc?.pii, in_scope: c.in_scope }]; })) };
+  const d = { description: (s && s.description) || t.description, status: t.status === 'Undocumented' ? 'Draft' : t.status,
+    cols: Object.fromEntries(t.columns.map(c => { const sc = s?.columns[c.name]; return [c.name, { description: (sc && sc.description) || c.description, pii: c.pii || !!sc?.pii }]; })) };
   const start = JSON.stringify(d);
   const dirty = () => JSON.stringify(d) !== start;
-  const scopeOf = (on, keep) => JSON.stringify([on, t.columns.filter(keep).map(c => c.name)]);
   const changedBy = (now, was) => s && now && now !== was ? `<div class="was">Now: ${was ? esc(was) : 'empty'}</div>` : '';
 
+  // one primary action at a time: draft the text, or save what has been written, or approve a waiting draft
+  const head = () => `<div class="d-hd dd-hd"><div class="dt">
+      <div class="dd-title"><b>${esc(t.name)}</b>
+        ${s ? pill('Draft to review', 'info') : `<select id="dd-status" class="dd-status ${d.status.toLowerCase()}" aria-label="Status"><option ${d.status === 'Draft' ? 'selected' : ''}>Draft</option><option ${d.status === 'Approved' ? 'selected' : ''}>Approved</option></select>`}
+        ${pill('In scope', 'ok')}</div>
+      <span>${t.updated_at ? `Last edited ${esc(ago(t.updated_at))}${t.updated_by ? ' by ' + esc(t.updated_by) : ''}` : 'Not documented yet'}</span>
+      <span class="mono">${esc(t.schema)} &middot; ${esc(DD.data.warehouse.name)}</span></div>
+    <button class="iconbtn" data-act="close" title="Close" aria-label="Close">${ico('close')}</button></div>`;
+  const note = () => [dirty() ? 'Unsaved changes.' : '', !s && d.status === 'Draft' ? 'Agents cannot see this table while it is a draft.' : ''].filter(Boolean).join(' ');
+
   const draw = () => {
-    const dr = openDrawer(frame(t.name, `${esc(t.schema)} &middot; ${esc(DD.data.warehouse.name)}`, [], '', `
-      <div class="tbl-head">${ddStatus(t)}${t.updated_at ? `<span class="sub2">Edited ${esc(ago(t.updated_at))}${t.updated_by ? ' by ' + esc(t.updated_by) : ''}</span>` : ''}<div class="sp"></div>
-        <label class="sw" title="${can ? '' : 'Only admins can change scope'}"><input type="checkbox" id="dd-in" ${d.in_scope ? 'checked' : ''} ${can && !t.name_taken_by ? '' : 'disabled'}>Available to agents</label></div>
+    const dr = openDrawer(`${head()}<div class="d-bd">
       ${s ? `<div class="note">Draft from <b>${esc(s.filename)}</b>, added by ${esc(s.uploaded_by)}. Changed fields are highlighted. Edit anything, then approve.</div>` : ''}
-      <div class="btnrow" style="margin:10px 0 4px"><button class="btn" id="dd-sample" ${DD.data.sample_blocked ? 'disabled' : ''}>Draft from database sample</button><button class="btn" id="dd-up">Upload dictionary</button></div>
-      <p class="sub2" style="margin:0 0 10px">${DD.data.sample_blocked ? esc(DD.data.sample_blocked) : 'The sample is 100 rows read with a SELECT query. The model gets a summary of each column, not the rows.'}</p>
+      <div class="btnrow"><button class="btn ${s ? '' : 'primary'}" id="dd-sample" ${DD.data.sample_blocked ? 'disabled' : ''}>Draft using sample data</button><button class="btn" id="dd-up">Upload dictionary</button></div>
+      <p class="sub2 dd-hint">${DD.data.sample_blocked ? esc(DD.data.sample_blocked) : 'Drafts the descriptions from 100 rows, read with a SELECT query. The model gets a summary of each column, not the rows.'}</p>
       <div class="formerr" id="dd-err" role="alert"></div>
-      ${t.name_taken_by ? `<div class="notewarn">Agents write plain table names, and '${esc(t.name)}' is already chosen from schema '${esc(t.name_taken_by)}'. Untick that one first to use this table.</div>` : ''}
       <label class="fld dd-area">Description (what the agent is told)<textarea id="dd-desc" class="${s && s.description ? 'proposed' : ''}" placeholder="One row per ... Say what the table is for and any gotchas.">${esc(d.description)}</textarea>${changedBy(s?.description, t.description)}</label>
-      ${s ? '' : `<label class="fld" style="max-width:240px;margin-top:10px">Status<select id="dd-status"><option ${d.status === 'Draft' ? 'selected' : ''}>Draft</option><option ${d.status === 'Approved' ? 'selected' : ''}>Approved</option></select>
-        <span class="help">Draft tables are hidden from agents.</span></label>`}
-      <table class="coltable" style="margin-top:14px"><tr><th>Column</th><th style="width:58%">Description</th><th class="c">PII</th><th class="c">In scope</th></tr>
+      <div class="dd-cols"><h3 class="dm-h">Columns</h3><span class="sub2">${t.columns.filter(c => c.in_scope).length} of ${t.columns.length} in scope</span>
+        ${can ? '<button class="authlink" id="dd-scope-link" type="button">Change data scope</button>' : ''}</div>
+      <table class="coltable"><tr><th>Column</th><th style="width:58%">Description</th><th class="c">PII</th><th class="c">In scope</th></tr>
         ${t.columns.map(c => { const cd = d.cols[c.name], sc = s?.columns[c.name]; return `<tr><td><span class="tag">${esc(c.name)}</span><div class="sub2">${c.business_name ? esc(c.business_name) + ' &middot; ' : ''}${esc(c.type || '')}</div></td>
           <td><input type="text" data-c="${esc(c.name)}" data-f="description" class="${sc?.description ? 'proposed' : ''}" value="${esc(cd.description)}" placeholder="What this column holds" maxlength="1000">${changedBy(sc?.description, c.description)}</td>
           <td class="c"><input type="checkbox" data-c="${esc(c.name)}" data-f="pii" ${cd.pii ? 'checked' : ''} title="Mark as personal data"></td>
-          <td class="c"><input type="checkbox" data-c="${esc(c.name)}" data-f="in_scope" ${cd.in_scope ? 'checked' : ''} ${can && d.in_scope ? '' : 'disabled'} title="${can ? 'Let agents read this column' : 'Only admins can change scope'}"></td></tr>`; }).join('')}</table>
-      <div class="btnrow d-actions">${s ? '<button class="btn primary" id="dd-save">Approve draft</button><button class="btn danger" id="dd-reject">Reject draft</button>' : '<button class="btn primary" id="dd-save">Save</button>'}
-        <button class="btn" data-act="close">Close</button><span class="sub2" id="dd-note">${dirty() ? 'Unsaved changes' : ''}</span></div>`), { guard: dirty });
-    const touch = () => { $('#dd-note', dr).textContent = dirty() ? 'Unsaved changes' : ''; };
-    $('#dd-desc', dr).oninput = (e) => { d.description = e.target.value; touch(); };
-    $('#dd-status', dr) && ($('#dd-status', dr).onchange = (e) => { d.status = e.target.value; touch(); });
-    $('#dd-in', dr).onchange = (e) => {
-      d.in_scope = e.target.checked;
-      if (d.in_scope && !Object.values(d.cols).some(c => c.in_scope)) Object.values(d.cols).forEach(c => c.in_scope = true);
-      const y = $('.d-bd', dr).scrollTop; draw(); $('#drawer .d-bd').scrollTop = y;
+          <td class="c sub2">${c.in_scope ? 'Yes' : 'No'}</td></tr>`; }).join('')}</table>
+      <div class="d-foot">${s ? '<button class="btn primary" id="dd-save">Approve draft</button><button class="btn danger" id="dd-reject">Reject draft</button>' : `<button class="btn ${dirty() ? 'primary' : ''}" id="dd-save" ${dirty() ? '' : 'disabled'}>Save</button>`}
+        <button class="btn" data-act="close">Close</button><span class="sub2" id="dd-note" role="status">${note()}</span></div></div>`, { guard: dirty });
+    const touch = () => {
+      $('#dd-note', dr).textContent = note();
+      if (s) return;
+      const changed = dirty(), save = $('#dd-save', dr);
+      save.disabled = !changed; save.classList.toggle('primary', changed); $('#dd-sample', dr).classList.toggle('primary', !changed);
     };
+    $('#dd-desc', dr).oninput = (e) => { d.description = e.target.value; touch(); };
+    $('#dd-status', dr) && ($('#dd-status', dr).onchange = (e) => { d.status = e.target.value; e.target.className = `dd-status ${d.status.toLowerCase()}`; touch(); });
     $$('input[data-c]', dr).forEach(i => i.onchange = i.oninput = () => { d.cols[i.dataset.c][i.dataset.f] = i.dataset.f === 'description' ? i.value : i.checked; touch(); });
     // both ways of drafting replace what is in the drawer, so unsaved edits come first
     const unsaved = () => { $('#dd-err', dr).textContent = dirty() ? 'Save your changes, or close and reopen the table to discard them.' : ''; return dirty(); };
     const reopen = async () => { await ddLoad(); ddOpen(key); };
+    $('#dd-scope-link', dr) && ($('#dd-scope-link', dr).onclick = () => !unsaved() && openScope(DD.wid));
     $('#dd-sample', dr).onclick = (e) => !unsaved() && busy(e.currentTarget, 'Reading rows and drafting…', async () => {
       try {
         const r = await api(`/api/admin/dictionary/${DD.wid}/tables/${encodeURIComponent(t.schema)}/${encodeURIComponent(t.name)}/sample-draft`, { method: 'POST' });
@@ -589,46 +671,8 @@ function ddOpen(key) {
       const body = { description: d.description, status: d.status, columns: Object.fromEntries(Object.entries(d.cols).map(([k, v]) => [k, { description: v.description, pii: v.pii }])) };
       if (s) await api(`/api/admin/suggestions/${s.id}/accept-table`, { method: 'POST', body });
       else await api(`/api/admin/dictionary/${DD.wid}/tables/${encodeURIComponent(t.schema)}/${encodeURIComponent(t.name)}`, { method: 'PUT', body });
-      if (can && scopeOf(t.in_scope, c => c.in_scope) !== scopeOf(d.in_scope, c => d.cols[c.name].in_scope)) {
-        await api(`/api/admin/dictionary/${DD.wid}/scope`, { method: 'PUT', body: { tables: ddScopeList(t, d) } });
-      }
       toast(s ? 'Draft approved' : 'Saved'); closeDrawer(true); await ddLoad();
     });
-  };
-  draw();
-}
-
-// The whole scope as the API wants it: saved state for every table, with the open table's choice swapped in.
-function ddScopeList(open, d) {
-  return DD.data.tables.map(t => ({ t, on: t === open ? d.in_scope : t.in_scope, cols: t.columns.filter(c => t === open ? d.cols[c.name].in_scope : c.in_scope).map(c => c.name) }))
-    .filter(x => x.on).map(x => ({ schema_name: x.t.schema, table: x.t.name, columns: x.cols.length === x.t.columns.length ? null : x.cols }));
-}
-
-// A bulk chooser: schema x table. Ticking a table makes every column readable. Fine-tune columns in the table's drawer.
-function ddScopeDrawer() {
-  const can = DD.data.can_scope, sel = new Set(DD.data.tables.filter(t => t.in_scope).map(ddKey));
-  const names = () => { const m = {}; sel.forEach(k => { const t = DD.data.tables.find(x => ddKey(x) === k); (m[t.name] ||= []).push(t.schema); }); return m; };
-  const draw = () => {
-    const clash = Object.entries(names()).filter(([, s]) => s.length > 1);
-    const dr = openDrawer(frame('Data scope', esc(DD.data.warehouse.name), [], '', `<p class="mut" style="margin-top:0">Default deny. Agents read only the ticked schema and table combinations. Agents write plain table names, so one table name can come from only one schema.</p>
-      ${can ? '' : '<div class="notewarn">Only admins can change scope. You can see it here.</div>'}
-      ${clash.length ? `<div class="notebad">${clash.map(([n, s]) => `'${esc(n)}' is ticked in ${s.map(esc).join(' and ')}. Untick all but one.`).join('<br>')}</div>` : ''}
-      <div class="scope-tree">${DD.data.schemas.map(sc => { const ts = DD.data.tables.filter(t => t.schema === sc.name); const n = ts.filter(t => sel.has(ddKey(t))).length;
-        return `<details ${n || sc.home ? 'open' : ''}><summary><label class="sw" onclick="event.stopPropagation()"><input type="checkbox" data-s="${esc(sc.name)}" ${n === ts.length && ts.length ? 'checked' : ''} ${can ? '' : 'disabled'}></label>
-          <b>${esc(sc.name)}</b>${sc.home ? ' <span class="sub2">default schema</span>' : ''}<span class="sub2">${n}/${ts.length} tables</span></summary>
-          <div class="rows">${ts.map(t => `<label class="${t.name_taken_by ? 'blocked' : ''}"><input type="checkbox" data-t="${esc(ddKey(t))}" ${sel.has(ddKey(t)) ? 'checked' : ''} ${can ? '' : 'disabled'}><span class="tag">${esc(t.name)}</span><span class="sub2">${t.columns.length} columns</span></label>`).join('') || '<span class="sub2">No tables.</span>'}</div></details>`; }).join('')}</div>
-      <div class="btnrow d-actions">${can ? '<button class="btn primary" id="sc-save">Save scope</button>' : ''}<button class="btn" data-act="close">Close</button><span class="sub2" id="sc-count">${sel.size} tables chosen</span></div>`));
-    const redraw = () => { const o = $$('details', dr).map(x => x.open), y = $('.d-bd', dr).scrollTop; draw(); $$('#drawer details').forEach((x, k) => x.open = o[k]); $('#drawer .d-bd').scrollTop = y; };
-    $$('input[data-t]', dr).forEach(i => i.onchange = () => { i.checked ? sel.add(i.dataset.t) : sel.delete(i.dataset.t); redraw(); });
-    $$('input[data-s]', dr).forEach(i => i.onchange = () => { DD.data.tables.filter(t => t.schema === i.dataset.s).forEach(t => i.checked ? sel.add(ddKey(t)) : sel.delete(ddKey(t))); redraw(); });
-    $('#sc-save', dr) && ($('#sc-save', dr).onclick = (e) => busy(e.currentTarget, 'Saving…', async () => {
-      const list = DD.data.tables.filter(t => sel.has(ddKey(t))).map(t => {
-        const keep = t.in_scope ? t.columns.filter(c => c.in_scope).map(c => c.name) : null;     // keep an existing column choice
-        return { schema_name: t.schema, table: t.name, columns: keep && keep.length !== t.columns.length ? keep : null };
-      });
-      await api(`/api/admin/dictionary/${DD.wid}/scope`, { method: 'PUT', body: { tables: list } });
-      toast('Scope saved'); closeDrawer(true); DD.warehouses = (await api('/api/admin/dictionary/warehouses')).warehouses; await ddLoad();
-    }));
   };
   draw();
 }
@@ -650,8 +694,8 @@ function metDraw() {
     (a ? `<div class="panel"><div class="tbl-head"><h2 style="font-family:inherit">${esc(a.name)}</h2><span class="sub2">${esc(a.description)}</span><div class="sp"></div>
         <button class="btn sm" id="m-editarea">Edit area</button><button class="btn primary sm" id="m-add">Add metric</button></div>
       ${a.metrics.length ? `<table class="dt"><tr><th>Metric</th><th>Definition</th><th>Owner and grain</th><th>Status</th></tr>${a.metrics.map(m => `<tr class="click" data-m="${esc(m.id)}">
-        <td><b>${esc(m.name)}</b></td><td><div class="metric-def">${esc(m.definition)}</div>${m.sql ? `<div class="sub2 mono">${esc(m.sql)}</div>` : ''}${m.caveat ? `<div class="sub2">Caveat: ${esc(m.caveat)}</div>` : ''}</td>
-        <td class="sub2">${esc(m.owner || 'No owner')}${m.grain ? '<br>Grain: ' + esc(m.grain) : ''}</td><td>${st(m.status)}</td></tr>`).join('')}</table>`
+        <td><b>${esc(m.name)}</b></td><td><div class="metric-def">${esc(m.definition)}</div>${m.sql ? `<div class="sub2 mono msql">${esc(m.sql)}</div>` : ''}${m.caveat ? `<div class="sub2">Caveat: ${esc(m.caveat)}</div>` : ''}</td>
+        <td class="sub2">${esc(m.owner || 'No owner')}${m.grain ? '<br>Grain: ' + esc(m.grain) : ''}</td><td>${st(m.status)}${m.status !== 'Approved' && MET.can_approve ? `<br><button class="btn sm" data-approve="${esc(m.id)}">Approve</button>` : ''}</td></tr>`).join('')}</table>`
         : `<div class="empty">No metrics in ${esc(a.name)} yet.<br><br><button class="btn primary" id="m-add2">Add the first metric</button></div>`}</div>`
       : '<div class="panel empty">No business areas yet. Add one (for example Product, Marketing, Operations, Growth or Customer Support), then add metrics under it.</div>');
   $('#m-addarea').onclick = () => areaForm(null);
@@ -664,6 +708,10 @@ function metDraw() {
     ($('#m-add') || {}).onclick = () => metricForm(null, a.id);
     $('#m-add2') && ($('#m-add2').onclick = () => metricForm(null, a.id));
     $$('tr.click[data-m]').forEach(r => r.onclick = () => metricForm(a.metrics.find(m => m.id === r.dataset.m), a.id));
+    $$('[data-approve]').forEach(b => b.onclick = (e) => {
+      e.stopPropagation();
+      busy(b, '…', async () => { await api(`/api/admin/metrics/${b.dataset.approve}`, { method: 'PATCH', body: { status: 'Approved' } }); toast('Metric approved'); await metReload(); });
+    });
   }
 }
 
@@ -740,7 +788,9 @@ function metricForm(m, areaId) {
     <div class="toolbar" style="margin:0"><label class="fld"><span>Owner</span><input id="mf-owner" value="${esc(m ? m.owner : '')}" maxlength="120" placeholder="Growth PM"></label>
       <label class="fld"><span>Grain</span><input id="mf-grain" value="${esc(m ? m.grain : '')}" maxlength="60" placeholder="session, order, customer"></label></div>
     <label class="fld">Caveat<input id="mf-cav" value="${esc(m ? m.caveat : '')}" maxlength="1000" placeholder="Optional. Known limits of this metric"></label>
-    ${m && m.sql ? `<div><div class="sub2">Formula, run live on the warehouse</div><pre class="dm-pre">${esc(m.sql)}</pre><button class="btn sm" id="mf-run" type="button">Run now</button> <b id="mf-val"></b></div>` : ''}
+    <label class="fld">SQL<textarea id="mf-sql" class="mono" rows="6" maxlength="4000" spellcheck="false" placeholder="SELECT city, month, SUM(sales) FROM db.sales s WHERE s.is_test = false GROUP BY 1, 2">${esc(m ? m.sql : '')}</textarea>
+      <span class="help">Optional. One SELECT over tables in the data scope, written as table or schema.table. It is run once when you save. Agents that may read those tables use it as the reference query.</span></label>
+    ${m && m.sql ? `<div><button class="btn sm" id="mf-run" type="button">Run saved SQL</button> <div id="mf-val" role="status"></div></div>` : ''}
     <label class="fld">Status<select id="mf-status"><option ${!m || m.status === 'Draft' ? 'selected' : ''}>Draft</option><option ${m && m.status === 'Approved' ? 'selected' : ''} ${MET.can_approve ? '' : 'disabled'}>Approved</option></select>
       <span class="help">${MET.can_approve ? 'Agents use approved metrics only.' : 'Drafts are saved for review. Someone with the approve permission must approve it. Changing an approved metric sends it back to draft.'}</span></label>
     <div class="formerr" id="mf-err" role="alert"></div>
@@ -748,12 +798,12 @@ function metricForm(m, areaId) {
   $('#mf-name', dr).focus();
   $('#mf-run', dr) && ($('#mf-run', dr).onclick = (e) => busy(e.currentTarget, 'Querying…', async () => {
     const r = await api(`/api/admin/model/${m.connector_id}/metrics/${m.id}/value`, { method: 'POST' });
-    $('#mf-val', dr).textContent = r.value == null ? 'No data' : r.value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+    $('#mf-val', dr).innerHTML = metricResult(r);
   }));
   $('#mf-save', dr).onclick = (e) => busy(e.currentTarget, 'Saving…', async () => {
     try {
       const body = { area_id: $('#mf-area').value, name: $('#mf-name').value, definition: $('#mf-def').value, owner: $('#mf-owner').value,
-        grain: $('#mf-grain').value, caveat: $('#mf-cav').value, status: $('#mf-status').value };
+        grain: $('#mf-grain').value, caveat: $('#mf-cav').value, sql: $('#mf-sql').value, status: $('#mf-status').value };
       const r = m ? await api(`/api/admin/metrics/${m.id}`, { method: 'PATCH', body }) : await api('/api/admin/metrics', { method: 'POST', body });
       MET.area = r.area_id; closeDrawer(true); toast(m ? 'Saved' : 'Metric added'); await metReload();
     } catch (x) { $('#mf-err').textContent = x.message; }

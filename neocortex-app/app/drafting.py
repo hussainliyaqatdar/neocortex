@@ -291,7 +291,7 @@ def _need_model(rec: dict) -> None:
         raise DraftError("Drafting from table data needs a model key (GEMINI_API_KEY).")
     if not connectors.cloud_ok(rec):
         raise DraftError("This warehouse is not approved for the cloud model, so summaries of its data cannot be sent to it. "
-                         "Approve it under Connectors.")
+                         "Approve it under Connections.")
 
 
 async def _from_summary(sample: tablesample.Sample, name: str, user: dict) -> TableDraft:
@@ -421,7 +421,7 @@ async def draft_table(rec: dict, cat: dict, schema: str, table: str, doc: Docume
     if found is None:
         if settings.llm_mode == "live" and not connectors.cloud_ok(rec):
             raise DraftError("This warehouse is not approved for the cloud model, so its table names cannot be sent to it. "
-                             "Approve it under Connectors, or upload a spreadsheet with column and description headers.")
+                             "Approve it under Connections, or upload a spreadsheet with column and description headers.")
         results = await _ask_model(prompts.render("draft_dictionary", catalog=_catalog_text({schema: {table: cat[schema][table]}})),
                                    doc, DictionaryDraft, user["id"], "dictionary")
         mine = [t for r in results for t in r.tables if t.table.rsplit(".", 1)[-1].lower() == table.lower()]
