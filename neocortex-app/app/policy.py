@@ -11,9 +11,12 @@ Narrowing only ever removes access. The source can deny what NeoCortex allows, n
 from __future__ import annotations
 
 import copy
+import logging
 from dataclasses import dataclass, field
 
 from . import appdb, connectors
+
+log = logging.getLogger(__name__)
 
 PERMISSIONS = {
     "run_analysis": "Run analyses",
@@ -104,6 +107,17 @@ def merged(role: str, override: dict) -> dict:
     return base
 
 
+def _reachable_schema(sql_rec: dict, notes: list[str]) -> dict | None:
+    """The warehouse's tables, or None with a note when it cannot be reached. A database that is down
+    removes that source for everyone. It must not stop the page from loading at all."""
+    try:
+        return connectors.schema_of(sql_rec)
+    except Exception as e:  # noqa: BLE001 - fail closed, and keep the rest of the person's access
+        log.warning("Warehouse %s could not be reached: %s", sql_rec.get("name"), str(e)[:200])
+        notes.append("Warehouse unavailable: NeoCortex could not reach it. Ask an admin to check the connection.")
+        return None
+
+
 def effective(user: dict) -> EffectivePolicy:
     role = user["role"] if user["role"] in ROLES else "pm"
     meta = ROLES[role]
@@ -123,12 +137,11 @@ def effective(user: dict) -> EffectivePolicy:
         ok, why = connectors.usable(sql_rec)
         if not ok:
             notes.append(f"Warehouse unavailable: connector is {why}.")
-        elif pol["sources"].get("sql"):
+        elif pol["sources"].get("sql") and (schema := _reachable_schema(sql_rec, notes)) is not None:
             sql_id = sql_rec["id"]
             home = connectors.home_schema(sql_rec)
             ts_map = appdb.jloads(sql_rec["config_json"]).get("table_schemas") or {}
             exposure = connectors.exposure_of(sql_rec)
-            schema = connectors.schema_of(sql_rec)
             for t, cols in exposure.items():
                 if t in schema:
                     tables.add(t)
