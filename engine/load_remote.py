@@ -77,6 +77,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--name", default=engine_setup.SAMPLE_DB, help="database to create for the sample")
     ap.add_argument("--force", action="store_true", help="drop and reload the sample database if this script made it")
+    ap.add_argument("--no-reader", action="store_true",
+                    help="for a host that will not let this user create roles: use the same user, with the sample "
+                         "database set to read-only for every session")
     args = ap.parse_args()
 
     url = os.getenv("TARGET_DATABASE_URL") or getpass.getpass("Admin connection URL for your Postgres (hidden): ")
@@ -123,30 +126,43 @@ def main() -> None:
                 run_file(db, base / "ddl" / f)
         db.close()
 
-    # The read-only user. It is new on every run, so the password printed below is the one that works.
-    password = secrets.token_hex(16)
-    try:
-        if not admin.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (READER,)).fetchone():
-            admin.execute(sql.SQL("CREATE ROLE {} LOGIN").format(sql.Identifier(READER)))
-        admin.execute(sql.SQL("ALTER ROLE {} WITH LOGIN PASSWORD {} NOSUPERUSER NOCREATEDB NOCREATEROLE").format(
-            sql.Identifier(READER), sql.Literal(password)))
-        admin.execute(sql.SQL("ALTER ROLE {} SET default_transaction_read_only = on").format(sql.Identifier(READER)))
-    except errors.InsufficientPrivilege:
-        sys.exit("This database user may not create roles, so the read-only user could not be made. "
-                 "The sample is loaded. Nothing else was changed.")
-    admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(sql.Identifier(name), sql.Identifier(READER)))
-    db = connect(info, name, autocommit=True)
-    schemas = [r[0] for r in db.execute("SELECT nspname FROM pg_namespace WHERE nspname NOT LIKE 'pg\\_%' "
-                                        "AND nspname <> 'information_schema'")]
-    for s in schemas:
-        db.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(sql.Identifier(s), sql.Identifier(READER)))
-        db.execute(sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO {}").format(sql.Identifier(s), sql.Identifier(READER)))
-    tables = db.execute("SELECT count(*) FROM information_schema.tables WHERE table_type = 'BASE TABLE' "
-                        "AND table_schema NOT IN ('pg_catalog', 'information_schema')").fetchone()[0]
-    db.close()
+    if args.no_reader:
+        # No second user is possible here, so the sample database itself is made read-only for new sessions.
+        # NeoCortex also only ever sends SELECT statements, so this is a second lock, not the only one.
+        user, password = info["user"], info.get("password", "")
+        admin.execute(sql.SQL("ALTER DATABASE {} SET default_transaction_read_only = on").format(sql.Identifier(name)))
+        db = connect(info, name, autocommit=True)
+        tables = db.execute("SELECT count(*) FROM information_schema.tables WHERE table_type = 'BASE TABLE' "
+                            "AND table_schema NOT IN ('pg_catalog', 'information_schema')").fetchone()[0]
+        db.close()
+    else:
+        user = READER
+        # The read-only user. It is new on every run, so the password printed below is the one that works.
+        password = secrets.token_hex(16)
+        try:
+            if not admin.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (READER,)).fetchone():
+                admin.execute(sql.SQL("CREATE ROLE {} LOGIN").format(sql.Identifier(READER)))
+            admin.execute(sql.SQL("ALTER ROLE {} WITH LOGIN PASSWORD {} NOSUPERUSER NOCREATEDB NOCREATEROLE").format(
+                sql.Identifier(READER), sql.Literal(password)))
+            admin.execute(sql.SQL("ALTER ROLE {} SET default_transaction_read_only = on").format(sql.Identifier(READER)))
+        except errors.InsufficientPrivilege:
+            sys.exit("This database user may not create roles, so the read-only user could not be made. "
+                     "The sample is loaded. Nothing else was changed. Run this again with --no-reader to use "
+                     "the same user with the sample database set to read-only instead.")
+        admin.execute(sql.SQL("ALTER DATABASE {} RESET default_transaction_read_only").format(sql.Identifier(name)))   # an earlier --no-reader run
+        admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(sql.Identifier(name), sql.Identifier(READER)))
+        db = connect(info, name, autocommit=True)
+        schemas = [r[0] for r in db.execute("SELECT nspname FROM pg_namespace WHERE nspname NOT LIKE 'pg\\_%' "
+                                            "AND nspname <> 'information_schema'")]
+        for s_ in schemas:
+            db.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(sql.Identifier(s_), sql.Identifier(READER)))
+            db.execute(sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO {}").format(sql.Identifier(s_), sql.Identifier(READER)))
+        tables = db.execute("SELECT count(*) FROM information_schema.tables WHERE table_type = 'BASE TABLE' "
+                            "AND table_schema NOT IN ('pg_catalog', 'information_schema')").fetchone()[0]
+        db.close()
 
     # Check it the way the app will use it: it can read, and it cannot write.
-    reader = connect({**info, "user": READER, "password": password}, name)
+    reader = connect({**info, "user": user, "password": password}, name)
     seen = reader.execute("SELECT count(*) FROM sales.customers").fetchone()[0]
     reader.rollback()
     try:
@@ -158,9 +174,9 @@ def main() -> None:
 
     port = info.get("port", "5432")
     ssl = f"?sslmode={info['sslmode']}" if "sslmode" in info else ""
-    print(f"\nDone: {tables} tables in '{name}'. The read-only user sees {seen} customers and cannot write.")
+    print(f"\nDone: {tables} tables in '{name}'. The sample connection sees {seen} customers and cannot write.")
     print("\nIn the Render dashboard, open your web service, then Environment, and add this setting:")
-    print(f"WWI_DATABASE_URL=postgresql+psycopg://{READER}:{password}@{info['host']}:{port}/{name}{ssl}")
+    print(f"WWI_DATABASE_URL=postgresql+psycopg://{user}:{password}@{info['host']}:{port}/{name}{ssl}")
     print("Then save, which redeploys. Clear this terminal afterwards. The password is shown only here.")
 
 
