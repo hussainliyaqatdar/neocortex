@@ -36,3 +36,18 @@ It fetches the pinned sources, loads the Wide World Importers sample into a loca
 - The engine has no concept of organizations. In this trial it serves the sample warehouse only.
 - NVIDIA's free key is for evaluation. Do not point the engine at confidential or personal data.
 - The deployed Render service does not run the engine.
+
+## Put the sample on a hosted Postgres (for example Render)
+
+The engine runs only on your own machine. The sample warehouse alone can run anywhere, so a deployed NeoCortex can show it too.
+
+1. Create a Postgres on Render (or any host) and copy its **External** connection URL.
+2. Run the loader. It asks for that URL (hidden), makes a separate database for the sample, loads it, and creates a SELECT-only user:
+
+```powershell
+neocortex-app\.venv\Scripts\python.exe engine\load_remote.py
+```
+
+3. Add the line it prints, `WWI_DATABASE_URL=...`, to the web service's Environment tab and redeploy.
+
+It never touches your own data: it only ever creates or drops a database that it made itself. Use `--force` to reload the sample, and `--name` to pick another database name.

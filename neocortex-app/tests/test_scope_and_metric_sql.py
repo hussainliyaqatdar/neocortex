@@ -157,3 +157,16 @@ def test_silent_code_says_so_instead_of_looking_like_no_data(admin):
     assert quiet["ok"] and "does not mean there is no data" in quiet["note"]
     loud = json.loads(do_run_code(c, "print(query('SELECT COUNT(*) FROM orders', 'count')['rows'])", ("query",)))
     assert loud["stdout"].strip() and "note" not in loud
+
+
+# ------------------------------------------------------------------ a warehouse that is down
+
+def test_unreachable_warehouse_removes_that_source_but_not_the_session(admin, monkeypatch):
+    def down(rec, refresh=False):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(connectors, "schema_of", down)
+    ep = policy.effective(appdb.get_one(appdb.users, email=ADMIN))
+    assert not ep.sql_allowed and not ep.tables
+    assert any("Warehouse unavailable" in n for n in ep.notes)
+    assert "run_analysis" in ep.permissions and ep.actions["run"]
