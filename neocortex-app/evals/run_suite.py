@@ -49,7 +49,7 @@ def main() -> int:
     if not ids:
         sys.exit("No eval matches.")
     cost = evalsuite.cost_note(ids, args.runs)
-    print(f"{len(ids)} evals x {args.runs} runs | model: {settings.llm_model if settings.llm_mode == 'live' else 'scripted demo model'}")
+    print(f"{len(ids)} evals x {args.runs} runs | model: {settings.eval_model if settings.eval_api_key else settings.llm_model if settings.llm_mode == 'live' else 'scripted demo model'}")
     if cost["live"] and cost["model_calls"] and not args.yes:
         if input(f"About {cost['model_calls']:,} calls to the live model. Type yes to go on: ").strip().lower() != "yes":
             return 1

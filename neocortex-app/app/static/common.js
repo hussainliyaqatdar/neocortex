@@ -160,10 +160,11 @@ async function boot() {
   const ml = $('#modeline');
   if (ml) {
     const live = cfg.llm_mode === 'live';
-    ml.innerHTML = live ? `<span class="badge live">Live</span> ${esc(cfg.model)}`
-      : `<span class="badge">Demo mode</span> scripted model, real tools`;
+    // the model's name is shown to NeoCortex's own team only (the server leaves it out for everyone else)
+    ml.innerHTML = live ? `<span class="badge live">Live</span>${cfg.model ? ' ' + esc(cfg.model) : ''}`
+      : `<span class="badge">Demo mode</span> sample answers, real queries`;
     ml.title = live ? `${cfg.runs_today}/${cfg.max_runs_per_day} live runs today`
-      : 'No API key set, so a scripted model drives the agent. Tools, database, sandbox, redaction and the verifier are real.';
+      : 'Demo mode: answers are scripted samples. Queries, redaction and verification are real.';
   }
   if ($('#adminlink') && !(u.permissions || []).some(p => ['manage_users', 'manage_connectors', 'view_audit', 'edit_dictionary'].includes(p))) $('#adminlink').hidden = true;
   return cfg;

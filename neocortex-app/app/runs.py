@@ -40,6 +40,8 @@ class Run:
     role: str
     user_id: str | None = None
     org_id: str | None = None
+    warehouse_id: str = ""         # the warehouse this analysis reads. Empty means the default one.
+    warehouse_name: str = ""
     share_content: bool = True     # False when a source in this run is not approved for the cloud
     synthetic: bool = True         # read the synthetic demo warehouse, so there is a known answer to check against
     prompt_versions: dict = field(default_factory=dict)   # edited prompts in use. Empty means all built-in.
@@ -82,6 +84,7 @@ class Run:
             "usage": self.usage, "trace_url": self.trace_url, "error": self.error, "elapsed_s": self.elapsed_s,
             "queries": self.queries, "org_id": self.org_id, "share_content": self.share_content,
             "synthetic": self.synthetic, "prompt_versions": self.prompt_versions,
+            "warehouse_id": self.warehouse_id, "warehouse_name": self.warehouse_name,
         }
         if include_events:
             d["events"] = self.events
@@ -139,7 +142,8 @@ class RunStore:
                       verification=d.get("verification"), usage=d.get("usage", run_usage()), trace_url=d.get("trace_url"),
                       error=d.get("error"), elapsed_s=d.get("elapsed_s"), org_id=r.org_id,
                       share_content=d.get("share_content", True), synthetic=d.get("synthetic", True),
-                      prompt_versions=d.get("prompt_versions") or {})
+                      prompt_versions=d.get("prompt_versions") or {}, warehouse_id=d.get("warehouse_id", ""),
+                      warehouse_name=d.get("warehouse_name", ""))
             if run.status in ("queued", "running"):
                 run.status, run.error = "failed", "The server restarted while this run was in progress."
             self._runs[run.id] = run

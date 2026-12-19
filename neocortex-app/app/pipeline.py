@@ -73,7 +73,7 @@ def access_gaps(run: Run, role) -> list[str]:
         gaps.append("Warehouse data: no access for your role.")
     elif "support_tickets" in knowledge.documented_tables(role.sql_connector_id) and "support_tickets" not in role.tables:
         gaps.append("Support tickets: no access for your role.")
-    if not role.calls_allowed:
+    if not role.calls_allowed and connectors.primary("calls", only_usable=False):     # no call-notes source connected: nothing to be missing
         gaps.append("Sales and CS call notes (Granola): no access for your role.")
     for t, cols in role.denied_columns.items():
         if t in knowledge.documented_tables(role.sql_connector_id) or t in role.tables:
@@ -190,7 +190,7 @@ STOPPED = "Stopped by you."
 
 
 async def _analyse(run: Run, user: dict) -> None:
-    role = await asyncio.to_thread(effective, user)
+    role = await asyncio.to_thread(effective, user, run.warehouse_id or None)
     ctx = ToolCtx(run=run, role=role, user=user)
     run.status = "running"
     run.llm_mode = settings.llm_mode

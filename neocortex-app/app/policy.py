@@ -118,7 +118,17 @@ def _reachable_schema(sql_rec: dict, notes: list[str]) -> dict | None:
         return None
 
 
-def effective(user: dict) -> EffectivePolicy:
+def _warehouse(warehouse_id: str | None) -> dict | None:
+    """The warehouse a person picked, if it is one of this organization's databases. Otherwise the default one."""
+    if warehouse_id:
+        rec = connectors.get(warehouse_id)
+        cls = connectors.REGISTRY.get(rec["kind"]) if rec else None
+        if rec and cls and cls.category == "sql":
+            return rec
+    return connectors.primary("sql", only_usable=False)
+
+
+def effective(user: dict, warehouse_id: str | None = None) -> EffectivePolicy:
     role = user["role"] if user["role"] in ROLES else "pm"
     meta = ROLES[role]
     pol = merged(role, appdb.jloads(user.get("policy_json")))
@@ -132,7 +142,7 @@ def effective(user: dict) -> EffectivePolicy:
     sql_id, db_role = None, None
     schema_of: dict[str, str] = {}
     home = ""
-    sql_rec = connectors.primary("sql", only_usable=False)
+    sql_rec = _warehouse(warehouse_id)
     if sql_rec:
         ok, why = connectors.usable(sql_rec)
         if not ok:

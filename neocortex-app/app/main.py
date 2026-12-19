@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import update
 
 from . import (accounts, appdb, audit, connectors, db, documents, drafting, exports, fake_llm, granola, intake, internal,
-               knowledge, mailer, metricsql, oauth, ontology, orgs, policy, security, tenancy, tracing)
+               knowledge, mailer, metricsql, oauth, ontology, orgs, policy, security, starters, tenancy, tracing)
 from .config import settings
 from .pipeline import STOPPED, execute_run
 from .redact import redactor
@@ -29,22 +29,28 @@ logging.getLogger("uvicorn.access").addFilter(oauth.HideCallbackQuery())   # nev
 STATIC = Path(__file__).resolve().parent / "static"
 COOKIE = "nc_session"
 
-# Starting points on an empty Analysis page: each must be answerable from the demo warehouse in use.
-_NOVACART_STARTERS = [
-    {"tag": "Funnel", "text": "Checkout drop-off is driven by shipping costs that appear too late in the flow."},
-    {"tag": "Voice of customer", "text": "Coupon code confusion is a major reason customers abandon checkout."},
-    {"tag": "Ask your data", "text": "Which customer segment has the highest repeat purchase rate?", "live": True},
-]
-_WWI_STARTERS = [
-    {"tag": "Funnel", "text": "Most orders are invoiced within one day, so fulfilment is not slowing our sales."},
-    {"tag": "Customers", "text": "Customers in a buying group place larger orders than independent customers."},
-    {"tag": "Ask your data", "text": "Which customer category brought in the most invoiced revenue?", "live": True},
-]
+def warehouse_list() -> list[dict]:
+    """The warehouses a person can pick on the Analysis page, the one agents use by default first, each with starter questions."""
+    live = settings.llm_mode == "live"
+    out = []
+    for rec in connectors.list_all():
+        cls = connectors.REGISTRY.get(rec["kind"])
+        if not cls or cls.category != "sql" or not rec["enabled"]:
+            continue
+        ok, why = connectors.usable(rec)
+        tables = len(connectors.exposure_of(rec))
+        problem = f"Not available: {why}." if not ok else "No tables are in scope yet. An admin can choose them under Connections." if not tables else ""
+        out.append({"id": rec["id"], "name": rec["name"], "label": cls.label, "primary": connectors.is_primary(rec),
+                    "ready": not problem, "problem": problem, "tables": tables,
+                    "suggestions": starters.for_warehouse(rec, live) if not problem else []})
+    out.sort(key=lambda w: (not w["primary"], not w["ready"]))
+    return out
 
 
-def starters() -> list[dict]:
-    items = _WWI_STARTERS if settings.wwi_database_url else _NOVACART_STARTERS
-    return [{"tag": s["tag"], "text": s["text"]} for s in items if settings.llm_mode == "live" or not s.get("live")]
+def starters_for_default() -> list[dict]:
+    first = next((w for w in warehouse_list() if w["ready"]), None)
+    return first["suggestions"] if first else []
+
 
 _tasks: set[asyncio.Task] = set()
 _run_tasks: dict[str, asyncio.Task] = {}      # run id -> the task running it, so a person can stop it
@@ -364,8 +370,9 @@ async def health():
 @app.get("/api/config")
 async def config(user: dict = Depends(me)):
     return {
-        "llm_mode": settings.llm_mode, "model": settings.llm_model if settings.llm_mode == "live" else "Scripted demo model",
-        "suggestions": starters(), "runs_today": store.runs_today(), "max_runs_per_day": settings.max_runs_per_day,
+        # which model answers is not for customers: only NeoCortex's own team sees its name
+        "llm_mode": settings.llm_mode, "model": (settings.llm_model if settings.llm_mode == "live" else "Scripted demo model") if user.get("is_staff") else "",
+        "suggestions": await asyncio.to_thread(starters_for_default), "runs_today": store.runs_today(), "max_runs_per_day": settings.max_runs_per_day,
         "cloud_mode": settings.llm_mode == "live", "user": public_user(user),
     }
 
@@ -381,6 +388,14 @@ async def whoami(user: dict = Depends(me)):
 
 class NewRun(BaseModel):
     hypothesis: str
+    warehouse_id: str | None = None      # which connected warehouse to analyse. Empty means the one agents use by default.
+
+
+@app.get("/api/warehouses")
+async def warehouses(user: dict = Depends(me)):
+    """What the Analysis page offers in its warehouse picker."""
+    items = await asyncio.to_thread(warehouse_list)
+    return {"warehouses": items, "default": next((w["id"] for w in items if w["ready"]), None)}
 
 
 def _can_see(user: dict, run) -> bool:
@@ -389,11 +404,11 @@ def _can_see(user: dict, run) -> bool:
 
 def _public(run, after=0):
     d = run.to_dict(include_events=False)
-    d["events"] = run.events[after:]
+    d["events"] = [{k: v for k, v in e.items() if k != "model"} for e in run.events[after:]]     # the model's name stays internal
     d["event_count"] = len(run.events)
     if run.status in ("queued", "running"):
         d["queries"], d["report"] = {}, None
-    for k in ("trace_url", "prompt_versions", "share_content", "synthetic"):    # internal panel only
+    for k in ("trace_url", "prompt_versions", "share_content", "synthetic", "model"):    # internal panel only
         d.pop(k, None)
     d["cost_usd_est"] = cost_usd(run)
     return d
@@ -404,7 +419,15 @@ async def create_run(body: NewRun, user: dict = Depends(need("run_analysis"))):
     h = body.hypothesis.strip()
     if not 10 <= len(h) <= 1000:
         raise HTTPException(400, "Write a hypothesis between 10 and 1,000 characters.")
-    ep = await asyncio.to_thread(policy.effective, user)
+    wid = (body.warehouse_id or "").strip() or None
+    if wid:
+        wrec = await asyncio.to_thread(connectors.get, wid)
+        wcls = connectors.REGISTRY.get(wrec["kind"]) if wrec else None
+        if not wrec or not wcls or wcls.category != "sql" or not wrec["enabled"]:
+            raise HTTPException(400, "Choose one of the warehouses that are connected.")
+    ep = await asyncio.to_thread(policy.effective, user, wid)
+    if wid and not ep.sql_allowed:
+        raise HTTPException(400, "You cannot query that warehouse right now. " + (ep.notes[0] if ep.notes else "Pick another one."))
     if not ep.actions.get("run"):
         audit.record("run.start", user=user, resource="", decision="deny", reason="run action revoked for this user")
         raise HTTPException(403, "Running analyses is switched off for your account.")
@@ -419,6 +442,9 @@ async def create_run(body: NewRun, user: dict = Depends(need("run_analysis"))):
         raise HTTPException(422, {"code": "not_hypothesis", "message": "This is not a question the data can answer or a hypothesis to test.",
                                   "reason": verdict.reason, "suggestion": verdict.suggestion, "category": verdict.category})
     run = store.create(h, ep.key, user["id"], user["org_id"])
+    if ep.sql_connector_id:
+        run.warehouse_id = ep.sql_connector_id
+        run.warehouse_name = (connectors.get(ep.sql_connector_id) or {}).get("name", "")
     run.llm_mode = settings.llm_mode
     audit.record("input.check", user=user, agent=True, resource=run.id, decision="allow", method=verdict.method)
     audit.record("run.start", user=user, resource=run.id, decision="allow", question=redactor.text(h), role=ep.key)
@@ -987,7 +1013,7 @@ async def dictionary_view(cid: str, refresh: bool = False, user: dict = Depends(
         for d in drafting.documents("dictionary", cid):
             uploads.setdefault(d["table_ref"], []).append(d)
         blocked = ("This warehouse is disabled." if not rec["enabled"]
-                   else "Needs a model key (GEMINI_API_KEY)." if settings.llm_mode != "live"
+                   else "Needs a model key, which is not set up here yet." if settings.llm_mode != "live"
                    else "" if connectors.cloud_ok(rec) else "Not approved for the cloud model. Approve it under Connections.")
         schemas, tables = [], []
         for sch in sorted(cat, key=lambda x: (x != home, x)):

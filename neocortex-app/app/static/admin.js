@@ -40,19 +40,23 @@ function route() {
 }
 
 /* ---------------------------------------------------------------- connectors */
-const SOURCE_LABELS = [['sql', 'Query the warehouse'], ['calls', 'Search call notes'], ['clickstream', 'Query product analytics (Mixpanel, Amplitude)'],
-  ['support', 'Search support tickets (Zendesk)'], ['recordings', 'Search survey feedback (Hotjar)']];
+// Version 1 is about analysing the databases you connect. Other source types (call notes, Mixpanel, Zendesk, Hotjar and so on) still exist
+// in the backend and come back in version 2: list their categories in V1_CATEGORIES to show them again.
+const V1_CATEGORIES = new Set(['sql', 'code']);
+const V1_ONLY = (c) => V1_CATEGORIES.has(c.category);
+const SOURCE_LABELS = [['sql', 'Query the warehouse']];
 let CONN = { list: [], catalog: [], categories: {}, cloud: false, redirect: '', redirectProblem: '' };
 let CUR = null;   // { id, tab }
 let OPEN_SCOPE = null;   // a warehouse whose Data scope tab opens once Connections is drawn
 function openScope(cid) { OPEN_SCOPE = cid; if (location.hash === '#connectors') route(); else location.hash = '#connectors'; }
 
+const HIDDEN_NOTE = /^(Call notes|Product analytics|Support tickets|Survey feedback)/;   // problems with sources that version 1 does not show
 const connStatus = (c) => !c.enabled ? pill('Disabled', 'gray') : c.auth && c.oauth.needs_reconnect ? pill('Reconnect needed', 'bad') : c.auth && !c.oauth.connected ? pill('Not connected', 'gray') : c.last_test_ok === true ? pill('Connected', 'ok') : c.last_test_ok === false ? pill('Test failed', 'bad') : pill('Not tested', 'gray');
 const connFlags = (c) => (CONN.cloud && !c.synthetic && !c.cloud_approved ? ' ' + pill('Needs cloud approval', 'warn') : '') + (c.synthetic ? ' ' + pill('Synthetic data', 'info') : '');
 
 async function loadConnectors() {
   const d = await api('/api/admin/connectors');
-  CONN = { list: d.connectors, catalog: d.catalog, categories: d.categories, cloud: d.cloud_mode, redirect: d.redirect_uri, redirectProblem: d.redirect_problem };
+  CONN = { list: d.connectors.filter(V1_ONLY), catalog: d.catalog.filter(V1_ONLY), categories: d.categories, cloud: d.cloud_mode, redirect: d.redirect_uri, redirectProblem: d.redirect_problem };
 }
 
 const connSummary = (c) => c.category === 'sql' ? `Access: ${esc(c.access_mode)}<br>${c.exposed_tables} tables, ${c.exposed_columns} columns in scope`
@@ -83,7 +87,7 @@ function oauthReturn() {
 ROUTES.connectors = async () => {
   await loadConnectors();
   // Connector problems (for example "Product analytics unavailable: connector is not connected.") belong here, where they can be fixed.
-  const issues = await api('/api/me').then(m => m.notes || []).catch(() => []);
+  const issues = await api('/api/me').then(m => (m.notes || []).filter(n => !HIDDEN_NOTE.test(n))).catch(() => []);
   const groups = {};
   CONN.list.forEach(c => (groups[c.category] ||= []).push(c));
   const rows = Object.entries(groups).map(([cat, items]) => `<div class="tblwrap"><div class="cap">${esc(CONN.categories[cat] || cat)}</div><table class="dt conns"><colgroup><col style="width:41%"><col style="width:33%"><col style="width:26%"></colgroup>
@@ -459,9 +463,9 @@ function identityTab(u, body, save) {
 function previewHtml(u, t) {
   const tag = (a) => a === 'show' ? '' : pill(a, a === 'deny' ? 'bad' : 'warn');
   return `<p class="mut" style="margin-top:0">Exactly what ${esc(u.name)}'s agent can reach right now. Roles, overrides, connector exposure and source grants are all applied.</p>
-    <div class="btnrow" style="margin-bottom:10px">${pill('Warehouse', t.sources.sql ? 'ok' : 'gray')} ${pill('Call notes', t.sources.calls ? 'ok' : 'gray')} ${pill('Product analytics', t.sources.clickstream ? 'ok' : 'gray')} ${pill('Support tickets', t.sources.support ? 'ok' : 'gray')} ${pill('Survey feedback', t.sources.recordings ? 'ok' : 'gray')} ${pill('Run', t.actions.run ? 'ok' : 'gray')} ${pill('Export', t.actions.export ? 'ok' : 'gray')}</div>
+    <div class="btnrow" style="margin-bottom:10px">${pill('Warehouse', t.sources.sql ? 'ok' : 'gray')} ${pill('Run', t.actions.run ? 'ok' : 'gray')} ${pill('Export', t.actions.export ? 'ok' : 'gray')}</div>
     ${t.db_role ? `<p class="sub2">Database role: <span class="tag">${esc(t.db_role)}</span></p>` : ''}
-    ${(t.notes || []).map(n => `<div class="notewarn">${esc(n)}</div>`).join('')}
+    ${(t.notes || []).filter(n => !HIDDEN_NOTE.test(n)).map(n => `<div class="notewarn">${esc(n)}</div>`).join('')}
     ${t.tables.length ? t.tables.map(x => `<div class="panel" style="padding:10px 14px"><div class="tblhead">${esc(x.table)}</div><table class="coltable">${x.columns.map(c => `<tr><td><span class="tag">${esc(c.name)}</span></td><td style="text-align:right">${tag(c.access) || '<span class="sub2">visible</span>'}</td></tr>`).join('')}</table></div>`).join('')
       : '<div class="panel empty">No tables reachable.</div>'}`;
 }
@@ -650,7 +654,13 @@ function ddOpen(key) {
     $('#dd-status', dr) && ($('#dd-status', dr).onchange = (e) => { d.status = e.target.value; e.target.className = `dd-status ${d.status.toLowerCase()}`; touch(); });
     $$('input[data-c]', dr).forEach(i => i.onchange = i.oninput = () => { d.cols[i.dataset.c][i.dataset.f] = i.dataset.f === 'description' ? i.value : i.checked; touch(); });
     // both ways of drafting replace what is in the drawer, so unsaved edits come first
-    const unsaved = () => { $('#dd-err', dr).textContent = dirty() ? 'Save your changes, or close and reopen the table to discard them.' : ''; return dirty(); };
+    // The message sits at the top of the drawer, so it is also a toast: someone scrolled down the columns must still see why nothing happened.
+    const unsaved = () => {
+      const is = dirty(), err = $('#dd-err', dr);
+      err.textContent = is ? 'Save your changes, or close and reopen the table to discard them.' : '';
+      if (is) { toast('Save your changes first, or close the panel to discard them.', true); $('#dd-save', dr).focus({ preventScroll: true }); }
+      return is;
+    };
     const reopen = async () => { await ddLoad(); ddOpen(key); };
     $('#dd-scope-link', dr) && ($('#dd-scope-link', dr).onclick = () => !unsaved() && openScope(DD.wid));
     $('#dd-sample', dr).onclick = (e) => !unsaved() && busy(e.currentTarget, 'Reading rows and drafting…', async () => {

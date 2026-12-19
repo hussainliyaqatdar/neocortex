@@ -2,7 +2,7 @@ import { useEffect, useState, type FC, type ReactNode } from "react";
 import { AuiIf, ComposerPrimitive, MessagePrimitive, ThreadPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown";
 import remarkGfm from "remark-gfm";
-import { AlertTriangle, ArrowDown, ArrowUp, Check, ChevronRight, Copy, Download, RotateCcw, Square, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, Copy, Database, Download, RotateCcw, Square, X } from "lucide-react";
 import type { Config, Me } from "../api";
 import { stagesOf, type Stage, type StepArgs, type StepResult } from "../convert";
 import { useApp } from "../ctx";
@@ -48,12 +48,16 @@ const DraftRestore: FC = () => {
 
 const Welcome: FC<{ cfg: Config; canRun: boolean }> = ({ cfg, canRun }) => {
   const aui = useAui();
-  const items = cfg.suggestions;
+  const warehouses = useStore((s) => s.warehouses);
+  const picked = useStore((s) => s.warehouse);
+  const current = warehouses?.find((w) => w.id === picked);
+  // starter questions are written from the warehouse that is picked, so they change with it
+  const items = current ? current.suggestions : warehouses === null ? cfg.suggestions : [];
   return (
     <section className="nc-welcome">
       <h1>What would you like to find out?</h1>
-      <p>Ask a question about your data, or state a hypothesis to test. NeoCortex plans the work, queries your sources, and links every number in the answer to the query behind it.</p>
-      <h2>Try one of these</h2>
+      <p>Ask a question about your data, or state a hypothesis to test. NeoCortex plans the work, queries {current ? <b>{current.name}</b> : "your warehouse"}, and links every number in the answer to the query behind it.</p>
+      {items.length > 0 && <h2>{current ? `Try one of these on ${current.name}` : "Try one of these"}</h2>}
       <ul className="nc-examples">
         {items.map((e) => (
           <li key={e.text}>
@@ -70,17 +74,44 @@ const Welcome: FC<{ cfg: Config; canRun: boolean }> = ({ cfg, canRun }) => {
 };
 
 /* ================================================================ composer */
+/** Which connected warehouse the next question is asked of. */
+const WarehousePicker: FC<{ me: Me | null }> = ({ me }) => {
+  const warehouses = useStore((s) => s.warehouses);
+  const picked = useStore((s) => s.warehouse);
+  if (warehouses === null) return <div className="nc-chips" />;
+  if (warehouses.length === 0) {
+    const admin = !!me?.user.permissions.includes("manage_connectors");
+    return (
+      <div className="nc-chips" aria-label="Warehouse">
+        <span className="lead">No warehouse is connected.</span>
+        {admin ? <a href="/admin#connectors">Connect one</a> : <span>Ask an admin to connect one.</span>}
+      </div>
+    );
+  }
+  const current = warehouses.find((w) => w.id === picked) ?? warehouses[0];
+  return (
+    <div className="nc-chips nc-wh" aria-label="Warehouse">
+      <label className="nc-whpick" title={current.problem || `Questions are asked of ${current.name}`}>
+        <Database size={13} aria-hidden="true" />
+        <span className="lead">Warehouse</span>
+        <select aria-label="Warehouse to analyse" value={current.id} onChange={(e) => actions.selectWarehouse(e.target.value)} disabled={warehouses.length < 2}>
+          {warehouses.map((w) => (
+            <option key={w.id} value={w.id} disabled={!w.ready}>{w.name}{w.ready ? "" : " (unavailable)"}</option>
+          ))}
+        </select>
+        {warehouses.length > 1 && <ChevronDown size={13} aria-hidden="true" className="chev" />}
+      </label>
+      {current.problem && <span className="nc-whwarn">{current.problem}</span>}
+    </div>
+  );
+};
+
 /* ================================================================ composer */
 const Composer: FC<{ me: Me | null; canRun: boolean }> = ({ me, canRun }) => {
   const rejection = useStore((s) => s.rejection);
   const notice = useStore((s) => s.notice);
   const running = useStore((s) => s.thread.some((id) => ["queued", "running", "loading"].includes(s.runs[id]?.status)));
   const aui = useAui();
-  const src: [string, boolean][] = me
-    ? [["Warehouse", me.sources.warehouse], ["Tickets", me.sources.tickets], ["Calls", me.sources.calls],
-       ...(me.sources.clickstream ? ([["Product analytics", true]] as [string, boolean][]) : []),
-       ...(me.sources.recordings ? ([["Surveys", true]] as [string, boolean][]) : [])]
-    : [];
 
   return (
     <ComposerPrimitive.Root className="nc-composer" onChange={() => actions.clearRejection()}>
@@ -119,12 +150,7 @@ const Composer: FC<{ me: Me | null; canRun: boolean }> = ({ me, canRun }) => {
           placeholder={canRun ? (running ? "Draft your next question while this one runs…" : "Ask about your data, or describe a hypothesis to test…") : "Your account can read reports but cannot start analyses."}
         />
         <div className="nc-actions">
-          <div className="nc-chips" aria-label="Data sources available to you">
-            <span className="lead">Sources</span>
-            {src.map(([n, on]) => (
-              <span key={n} className={`nc-chip ${on ? "" : "off"}`} title={on ? "Available to you" : "Not available to you"}><i />{n}</span>
-            ))}
-          </div>
+          <WarehousePicker me={me} />
           <AuiIf condition={(s) => !s.thread.isRunning}>
             <ComposerPrimitive.Send className="nc-send" aria-label="Start analysis"><ArrowUp size={17} /></ComposerPrimitive.Send>
           </AuiIf>

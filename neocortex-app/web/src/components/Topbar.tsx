@@ -41,6 +41,7 @@ export function Topbar({ onMenu }: { cfg: Config; onMenu: () => void }) {
       <div className="nc-title" title={last?.question}>
         {title}
         {when && <span className="when">{when}</span>}
+        {last?.data?.warehouse_name && <span className="when">{last.data.warehouse_name}</span>}
       </div>
       <div className="nc-statuswrap" role="status" aria-live="polite">
         {status && (

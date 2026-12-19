@@ -97,7 +97,8 @@ export type RunData = {
   status: RunStatus;
   created_at: string;
   llm_mode: string;
-  model: string;
+  model?: string;
+  warehouse_name?: string;
   role: string;
   error: string | null;
   elapsed_s: number | null;
@@ -124,6 +125,16 @@ export type Me = {
   actions: { run: boolean; export: boolean };
   notes: string[];
   sources: { warehouse: boolean; calls: boolean; tickets: boolean; clickstream: boolean; recordings: boolean };
+};
+export type Warehouse = {
+  id: string;
+  name: string;
+  label: string;
+  primary: boolean;
+  ready: boolean;
+  problem: string;
+  tables: number;
+  suggestions: { tag: string; text: string }[];
 };
 export type Config = {
   llm_mode: "live" | "fake";

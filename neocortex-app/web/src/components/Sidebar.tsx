@@ -86,10 +86,10 @@ export function Sidebar({ cfg, onNavigate }: { cfg: Config; onNavigate: () => vo
       </div>
 
       <div className="nc-foot">
-        <div className="nc-usage" title={live ? `${used} live ${used === 1 ? "analysis" : "analyses"} today` : "Demo mode: a scripted model drives the agent"}>
+        <div className="nc-usage" title={live ? `${used} live ${used === 1 ? "analysis" : "analyses"} today` : "Demo mode: answers are scripted samples. Queries and verification are real."}>
           <div className="row">
             <span className={`nc-badge ${live ? "live" : ""}`}>{live ? "Live" : "Demo mode"}</span>
-            <span className="model">{live ? cfg.model : "scripted model, real tools"}</span>
+            {(cfg.model || !live) && <span className="model">{live ? cfg.model : "sample answers, real queries"}</span>}
           </div>
         </div>
         <div className="nc-who">

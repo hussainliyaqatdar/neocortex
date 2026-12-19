@@ -1,7 +1,7 @@
 // One small store for everything the page knows about analyses. It owns polling, so a run keeps updating even when
 // the user opens another analysis. React reads it with useSyncExternalStore.
 import { useSyncExternalStore } from "react";
-import { api, ApiError, type HistoryItem, type RunData, type RunEvent, type Rejection } from "./api";
+import { api, ApiError, type HistoryItem, type RunData, type RunEvent, type Rejection, type Warehouse } from "./api";
 
 export type RunState = {
   id: string;
@@ -24,9 +24,12 @@ export type Snapshot = {
   notice: string | null;
   draft: string | null; // text to put back in the composer after a refusal
   panel: { runId: string; tab: "report" | "evidence" | "audit"; focus?: string } | null;
+  warehouses: Warehouse[] | null; // null until the first answer
+  warehouse: string | null; // the one the next question is asked of
 };
 
-let snap: Snapshot = { runs: {}, thread: [], history: [], historyScope: "mine", connection: "ok", rejection: null, notice: null, draft: null, panel: null };
+let snap: Snapshot = { runs: {}, thread: [], history: [], historyScope: "mine", connection: "ok", rejection: null, notice: null, draft: null, panel: null, warehouses: null, warehouse: null };
+const PICK = "nc.warehouse";
 const listeners = new Set<() => void>();
 const timers = new Map<string, number>();
 
@@ -100,11 +103,29 @@ export const actions = {
     }
   },
 
+  /** The warehouses on offer. Keeps the person's last pick while it is still connected and ready. */
+  async loadWarehouses() {
+    try {
+      const d = await api<{ warehouses: Warehouse[]; default: string | null }>("/api/warehouses");
+      let saved: string | null = null;
+      try { saved = localStorage.getItem(PICK); } catch { /* storage can be off */ }
+      const ready = (id: string | null) => d.warehouses.some((w) => w.id === id && w.ready);
+      const keep = ready(snap.warehouse) ? snap.warehouse : ready(saved) ? saved : d.default;
+      set({ warehouses: d.warehouses, warehouse: keep });
+    } catch {
+      set({ warehouses: snap.warehouses ?? [] });
+    }
+  },
+  selectWarehouse(id: string) {
+    try { localStorage.setItem(PICK, id); } catch { /* ignore */ }
+    set({ warehouse: id });
+  },
+
   /** Start a new analysis. Returns a rejection when the input check turns the text away, so the page can explain. */
   async start(text: string): Promise<{ ok: true } | { ok: false; rejection?: Rejection; message?: string }> {
     set({ rejection: null, notice: null, draft: null });
     try {
-      const { id } = await api<{ id: string }>("/api/runs", { method: "POST", body: { hypothesis: text } });
+      const { id } = await api<{ id: string }>("/api/runs", { method: "POST", body: { hypothesis: text, warehouse_id: snap.warehouse ?? undefined } });
       set({
         runs: { ...snap.runs, [id]: { id, question: text, status: "queued", events: [], startedAt: Date.now() } },
         thread: [...snap.thread, id],

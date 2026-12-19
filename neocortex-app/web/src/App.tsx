@@ -21,6 +21,7 @@ export function App({ cfg }: { cfg: Config }) {
 
   useEffect(() => {
     api<Me>("/api/me").then(setMe).catch(() => {});
+    void actions.loadWarehouses();
     void actions.loadHistory().then(() => {
       if (location.hash.length > 1) actions.open(location.hash.slice(1));
     });
