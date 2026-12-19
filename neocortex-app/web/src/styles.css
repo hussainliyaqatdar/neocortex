@@ -42,8 +42,10 @@ button:disabled { cursor: not-allowed; }
 .nc-brand { display: flex; align-items: center; gap: 9px; padding: 2px 8px 16px; color: var(--accent); }
 .nc-brand b { font-family: var(--serif); font-weight: 600; font-size: 18px; letter-spacing: -.1px; color: var(--text); }
 .nc-brand b span { color: var(--accent); }
-.nc-new { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line-strong); border-radius: var(--r); padding: 9px 12px; background: var(--surface); font-weight: 500; transition: border-color .15s, background .15s; }
-.nc-new:hover { border-color: var(--accent); color: var(--accent); }
+.nc-new { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; border: 1px solid var(--accent); border-radius: var(--r); padding: 11px 14px; background: var(--accent); color: #fff; font-weight: 600; font-size: 14.5px; letter-spacing: .1px; box-shadow: 0 1px 2px rgba(36, 64, 127, .25); transition: background .15s, box-shadow .15s, transform .05s; }
+.nc-new:hover { background: var(--accent-hover); border-color: var(--accent-hover); box-shadow: 0 2px 6px rgba(36, 64, 127, .3); }
+.nc-new:active { transform: translateY(1px); }
+.nc-new:focus-visible { outline-color: var(--accent); outline-offset: 3px; }
 .nc-seg { display: grid; grid-template-columns: 1fr 1fr; margin: 12px 0 0; padding: 2px; background: var(--sunken); border-radius: var(--r); }
 .nc-seg button { border: 0; background: transparent; color: var(--text-2); padding: 5px; border-radius: 6px; font-size: 13px; }
 .nc-seg button.locked { display: inline-flex; align-items: center; justify-content: center; gap: 5px; color: var(--text-3); cursor: not-allowed; }
@@ -134,6 +136,13 @@ button:disabled { cursor: not-allowed; }
 .nc-chip { display: inline-flex; align-items: center; gap: 6px; }
 .nc-chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
 .nc-chip.off { color: var(--text-3); } .nc-chip.off i { background: var(--line-strong); }
+.nc-whpick { position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 99px; background: var(--paper); color: var(--text-2); max-width: 100%; }
+.nc-whpick:focus-within { border-color: var(--accent); background: var(--accent-tint); }
+.nc-whpick select { appearance: none; -webkit-appearance: none; border: 0; background: transparent; font: inherit; font-weight: 600; color: var(--text); padding: 0 16px 0 0; min-width: 0; max-width: 220px; text-overflow: ellipsis; cursor: pointer; }
+.nc-whpick select:disabled { cursor: default; opacity: 1; padding-right: 0; }
+.nc-whpick select:focus { outline: 0; }
+.nc-whpick .chev { position: absolute; right: 8px; pointer-events: none; color: var(--text-3); }
+.nc-whwarn { color: var(--warn, #8a5a00); font-size: 12.5px; }
 .nc-send { flex: none; width: 34px; height: 34px; border-radius: var(--r); border: 0; display: grid; place-items: center; color: #fff; background: var(--accent); transition: background .15s; }
 .nc-send:hover:not(:disabled) { background: var(--accent-hover); }
 .nc-send:disabled { background: var(--sunken); color: var(--text-3); }

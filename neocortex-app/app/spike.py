@@ -1,7 +1,7 @@
 """Phase 0 spike checks. Each check answers one question from the PRD's Phase 0 exit gates.
 
 status: pass | fail | warn | skip. 'warn' means the risk is real but the design already handles it.
-Deterministic checks always run. Model checks need GEMINI_API_KEY (or LLM_MODE=live).
+Deterministic checks always run. Model checks need NVIDIA_API_KEY (or LLM_MODE=live).
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from . import db, granola, sandbox, sqlguard, tracing
 from .config import settings
-from .llm import make_model, make_settings
+from .llm import for_evals, make_model, make_settings
 from .redact import contains_pii, redactor
 from .schemas import HypothesisSpec, verify_report
 
@@ -207,7 +207,7 @@ def add(a: float, b: float) -> str:
 
 
 def _skip_model(id_, title, gate):
-    return _res(id_, title, gate, "skip", "Scripted demo model is active. Set GEMINI_API_KEY to run this check against Gemini 3.8 Flash.")
+    return _res(id_, title, gate, "skip", "Scripted demo model is active. Set NVIDIA_API_KEY to run this check against NVIDIA Nemotron.")
 
 
 async def check_tool_roundtrip():
@@ -268,8 +268,9 @@ MODEL_CHECKS = [check_tool_roundtrip, check_schema_only, check_tools_plus_schema
 
 async def run_all() -> list[dict]:
     out = [fn() for fn in DETERMINISTIC]
-    for fn in MODEL_CHECKS:
-        out.append(await fn())
+    with for_evals():                                    # the model checks run on NVIDIA Nemotron
+        for fn in MODEL_CHECKS:
+            out.append(await fn())
     return out
 
 

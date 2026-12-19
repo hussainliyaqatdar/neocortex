@@ -212,7 +212,6 @@ const AuditTab: FC<{ d: RunData }> = ({ d }) => {
       )}
       <h2>Run details</h2>
       <table className="t"><tbody>
-        <tr><th>Model</th><td>{d.model} ({d.llm_mode})</td></tr>
         <tr><th>Access profile</th><td>{d.role}</td></tr>
         <tr><th>Model calls</th><td>{u.requests}</td></tr>
         <tr><th>Tokens</th><td>{fmt(u.input_tokens)} in, {fmt(u.output_tokens)} out</td></tr>

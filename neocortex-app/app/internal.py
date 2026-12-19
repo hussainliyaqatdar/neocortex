@@ -323,7 +323,7 @@ class EvalRun(BaseModel):
 async def evals_board():
     def build():
         return {"evals": evalsuite.board(), "job": evalsuite.job(), "runs_per_eval": evalsuite.RUNS,
-                "live": settings.llm_mode == "live", "model": settings.llm_model if settings.llm_mode == "live" else "scripted demo model",
+                "live": settings.llm_mode == "live" or bool(settings.eval_api_key), "model": settings.eval_model if settings.eval_api_key else settings.llm_model if settings.llm_mode == "live" else "scripted demo model",
                 "langfuse": evalsuite.langfuse_links()}
     return await asyncio.to_thread(build)
 

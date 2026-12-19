@@ -218,7 +218,7 @@ def _chunks(text: str) -> list[str]:
 async def _ask_model(instructions: str, doc: Document, output_type, user_id: str, kind: str) -> list:
     """Send the redacted text to the model in chunks. The trace records structure only, never the content."""
     if settings.llm_mode != "live":
-        raise DraftError("Reading this kind of file needs a model key (GEMINI_API_KEY). Without one, upload a spreadsheet, "
+        raise DraftError("Reading this kind of file needs a model key, which is not set up here yet. Without it, upload a spreadsheet, "
                          "CSV, YAML or JSON file with clear column headers.")
     chunks = _chunks(redactor.text(doc.text))
     results = []
@@ -288,7 +288,7 @@ def table_ref(schema: str, table: str) -> str:
 def _need_model(rec: dict) -> None:
     """Summaries of a table's data go to the model, so it must exist and this warehouse must be approved for it."""
     if settings.llm_mode != "live":
-        raise DraftError("Drafting from table data needs a model key (GEMINI_API_KEY).")
+        raise DraftError("Drafting from table data needs a model key, which is not set up here yet.")
     if not connectors.cloud_ok(rec):
         raise DraftError("This warehouse is not approved for the cloud model, so summaries of its data cannot be sent to it. "
                          "Approve it under Connections.")

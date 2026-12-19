@@ -28,6 +28,7 @@ from sqlalchemy import insert, select
 
 from . import appdb, connectors, freshbite, intake, knowledge, ontology, orgs, scorers, tenancy, tracing
 from .config import ROOT, settings
+from .llm import for_evals, model_name
 
 log = logging.getLogger("neocortex.evals")
 SUITE = ROOT / "evals" / "suite.yaml"
@@ -229,7 +230,7 @@ async def run_intake_trial(c: dict) -> dict:
     acc = 1 - len(wrong) / len(labelled)
     ok = acc >= c["checks"][0]["value"]
     return {"checks": {"1. accuracy_at_least": (ok, f"{acc:.0%} of {len(labelled)} right" + (f"; wrong: {'; '.join(wrong[:3])}" if wrong else ""))},
-            "llm_mode": settings.llm_mode, "model": settings.llm_model if settings.llm_mode == "live" else "rules",
+            "llm_mode": settings.llm_mode, "model": model_name() if settings.llm_mode == "live" else "rules",
             "seconds": round(time.time() - t0, 1)}
 
 
@@ -354,7 +355,7 @@ def cost_note(ids: list[str], runs: int) -> dict:
     agent = sum(1 for i in ids if (case(i) or {}).get("group") == "agent")
     intake_n = sum(1 for i in ids if (case(i) or {}).get("group") == "intake")
     calls = runs * (agent * CALLS_PER_AGENT_RUN + intake_n * 50)
-    return {"model_calls": calls, "live": settings.llm_mode == "live"}
+    return {"model_calls": calls, "live": settings.llm_mode == "live" or bool(settings.eval_api_key)}
 
 
 # ------------------------------------------------------------------------------------------------ a batch
@@ -362,6 +363,11 @@ JOB: dict[str, Any] = {"status": "idle"}
 
 
 async def _batch(ids: list[str], runs: int, batch: str) -> None:
+    with for_evals():                                    # NVIDIA Nemotron answers every eval run
+        await _run_batch(ids, runs, batch)
+
+
+async def _run_batch(ids: list[str], runs: int, batch: str) -> None:
     chosen = [c for c in cases() if c["id"] in ids]
     JOB.update(total=len(chosen) * runs, done=0)
     sync_dataset()
@@ -401,7 +407,7 @@ async def _batch(ids: list[str], runs: int, batch: str) -> None:
                     for c in mine:
                         res = {f"{i + 1}. {k['type']}": judge_ontology(k, facts) for i, k in enumerate(c["checks"])}
                         _store(batch, c, trial, {"checks": res, "llm_mode": settings.llm_mode,
-                                                 "model": settings.llm_model if facts["summary"].get("used_model") else "rules",
+                                                 "model": model_name() if facts["summary"].get("used_model") else "rules",
                                                  "seconds": round(time.time() - t0, 1)})
                 except Exception as e:  # noqa: BLE001
                     log.exception("Ontology eval run failed")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -11,6 +12,13 @@ load_dotenv()
 
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT.parent / "engine" / "neocortex.env")     # written by engine/setup.py on a machine that runs the engine
+
+
+# Set while NeoCortex's own team runs evals, so the same NVIDIA Nemotron model answers every run whatever the product uses.
+EVAL_MODEL_ACTIVE: ContextVar[bool] = ContextVar("nc_eval_model_active", default=False)
+
+NEMOTRON_DEFAULT = "nvidia/nemotron-3.5-lightning-30b-a3b"
+NVIDIA_URL_DEFAULT = "https://integrate.api.nvidia.com/v1"
 
 
 def _provider() -> str:
@@ -49,6 +57,10 @@ class Settings:
         "https://generativelanguage.googleapis.com/v1beta/openai/"))
     llm_model: str = field(default_factory=lambda: _model_env(
         "NVIDIA_MODEL", "LLM_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b", "gemini-3.8-flash"))
+    # --- evals: the internal panel always uses NVIDIA Nemotron when an NVIDIA key is set (EVAL_MODEL picks the model) ---
+    eval_api_key: str = field(default_factory=lambda: os.getenv("NVIDIA_API_KEY", ""))
+    eval_base_url: str = field(default_factory=lambda: os.getenv("NVIDIA_BASE_URL", NVIDIA_URL_DEFAULT))
+    eval_model: str = field(default_factory=lambda: os.getenv("EVAL_MODEL") or os.getenv("NVIDIA_MODEL", NEMOTRON_DEFAULT))
     # --- the ontology engine (NVIDIA Auto Ontology) and the sample warehouse, both set by engine/setup.py ---
     engine_url: str = field(default_factory=lambda: os.getenv("ENGINE_URL", "").rstrip("/"))
     wwi_database_url: str = field(default_factory=lambda: _norm_db_url(os.getenv("WWI_DATABASE_URL", "")))
@@ -135,10 +147,33 @@ class Settings:
     runs_dir: Path = field(default_factory=lambda: Path(os.getenv("RUNS_DIR", str(ROOT / "runs"))))
 
     @property
+    def evals_active(self) -> bool:
+        """True while an eval or spike check runs and an NVIDIA key is set."""
+        return bool(EVAL_MODEL_ACTIVE.get() and self.eval_api_key and self.llm_mode_setting != "fake")
+
+    @property
     def llm_mode(self) -> str:
+        if self.evals_active:
+            return "live"
         if self.llm_mode_setting in ("live", "fake"):
             return self.llm_mode_setting
         return "live" if self.llm_api_key else "fake"
+
+    @property
+    def active_provider(self) -> str:
+        return "nvidia" if self.evals_active else self.llm_provider
+
+    @property
+    def active_model(self) -> str:
+        return self.eval_model if self.evals_active else self.llm_model
+
+    @property
+    def active_base_url(self) -> str:
+        return self.eval_base_url if self.evals_active else self.llm_base_url
+
+    @property
+    def active_api_key(self) -> str:
+        return self.eval_api_key if self.evals_active else self.llm_api_key
 
     @property
     def langfuse_enabled(self) -> bool:
