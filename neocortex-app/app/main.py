@@ -588,6 +588,18 @@ async def users_send_link(uid: str, request: Request, actor: dict = Depends(need
     return out
 
 
+@app.post("/api/admin/users/{uid}/invite-link")
+async def users_invite_link(uid: str, request: Request, actor: dict = Depends(need("manage_users"))):
+    """A fresh one-time set-password link for a pending invitation, to pass on by hand. Nothing is emailed, and an
+    active account never gets one: a reset link for a live account is not something to hand to anyone."""
+    target = _member(uid, actor)
+    if target["status"] != "invited":
+        raise HTTPException(400, "Only a pending invitation has a link to copy. Use the password reset email instead.")
+    link = f"{accounts.base_url(str(request.base_url))}/set-password#token={await asyncio.to_thread(accounts.issue_token, target['id'], 'invite')}"
+    audit.record("user.invite_link", user=actor, resource=target["email"], decision="allow")
+    return {"link": link}
+
+
 @app.patch("/api/admin/users/{uid}")
 async def users_update(uid: str, body: UserPatch, actor: dict = Depends(need("manage_users"))):
     target = _member(uid, actor)

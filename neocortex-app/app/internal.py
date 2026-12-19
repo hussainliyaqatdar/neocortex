@@ -160,6 +160,16 @@ async def _send_link(request: Request, actor: dict, target: dict) -> dict:
     return out
 
 
+async def _invite_link(request: Request, actor: dict, target: dict) -> dict:
+    """A fresh one-time link for a pending invitation, to pass on by hand. Nothing is emailed."""
+    if target["status"] != "invited":
+        raise HTTPException(400, "Only a pending invitation has a link to copy. Use the password reset email instead.")
+    base = accounts.base_url(str(request.base_url))
+    link = f"{base}/set-password#token={await asyncio.to_thread(accounts.issue_token, target['id'], 'invite')}"
+    audit.record("user.invite_link", user=actor, resource=target["email"], decision="allow", org_id=target["org_id"])
+    return {"link": link}
+
+
 def _change(actor: dict, target: dict, body: MemberPatch) -> dict:
     try:
         vals, changes = accounts.member_changes(target, actor_id=actor["id"], name=body.name, role=body.role,
@@ -191,6 +201,11 @@ async def org_member_link(oid: str, uid: str, request: Request, actor: dict = De
     return await _send_link(request, actor, _person(uid, org_id=oid))
 
 
+@router.post("/orgs/{oid}/users/{uid}/invite-link")
+async def org_member_invite_link(oid: str, uid: str, request: Request, actor: dict = Depends(staff)):
+    return await _invite_link(request, actor, _person(uid, org_id=oid))
+
+
 # ------------------------------------------------------------------ the internal team
 
 @router.get("/team")
@@ -213,6 +228,11 @@ async def team_update(uid: str, body: MemberPatch, actor: dict = Depends(staff))
 @router.post("/team/{uid}/send-link")
 async def team_link(uid: str, request: Request, actor: dict = Depends(staff)):
     return await _send_link(request, actor, _person(uid, is_staff=True))
+
+
+@router.post("/team/{uid}/invite-link")
+async def team_invite_link(uid: str, request: Request, actor: dict = Depends(staff)):
+    return await _invite_link(request, actor, _person(uid, is_staff=True))
 
 
 # ------------------------------------------------------------------ agent prompts

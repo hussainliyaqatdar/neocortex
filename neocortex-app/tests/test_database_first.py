@@ -140,3 +140,24 @@ def test_questions_are_built_from_the_model_when_it_exists(admin, second_warehou
     assert 3 <= len(shown) <= starters.LIMIT
     assert len({s["text"] for s in shown}) == len(shown)
     assert {"Trend", "Breakdown"} <= {s["tag"] for s in made}
+
+
+# ---------------------------------------------------------------- copy the invitation link by hand
+def test_an_admin_can_copy_the_link_of_a_pending_invitation(server, admin, pm):
+    from .conftest import Api
+    u = admin.post("/api/admin/users", json={"email": "copy.me@example.com", "name": "Copy Me", "role": "pm"}).json()
+    r = admin.post(f"/api/admin/users/{u['id']}/invite-link")
+    assert r.status_code == 200 and "/set-password#token=" in r.json()["link"]
+    token = r.json()["link"].split("token=")[1]
+    web = Api(server)
+    assert web.post("/api/auth/link", json={"token": token}).json()["purpose"] == "invite"
+    again = admin.post(f"/api/admin/users/{u['id']}/invite-link").json()["link"]
+    assert again != r.json()["link"]                                           # a new link replaces the old one
+    assert web.post("/api/auth/link", json={"token": token}).status_code == 400
+    assert pm.post(f"/api/admin/users/{u['id']}/invite-link").status_code == 403   # needs permission to manage users
+
+
+def test_no_link_is_handed_out_for_a_live_account(admin, pm):
+    me = next(x for x in admin.get("/api/admin/users").json()["users"] if x["email"] == "maya@demo.neocortex")
+    assert admin.post(f"/api/admin/users/{me['id']}/invite-link").status_code == 400
+    assert admin.post("/api/admin/users/not-a-user/invite-link").status_code == 404

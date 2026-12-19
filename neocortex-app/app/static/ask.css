@@ -126,6 +126,7 @@ table.t th{color:var(--ink2);font-weight:600;font-size:12px}
 .fld input,.fld select,.fld textarea,.inp{border:1px solid var(--line2);border-radius:var(--r);padding:8px 11px;font:inherit;font-weight:400;color:var(--ink);background:var(--surface);width:100%}
 .fld input:focus,.fld select:focus,.fld textarea:focus,.inp:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 .fld .help,.help{font-weight:400;font-size:12px;color:var(--mut)}
+.copyrow{display:flex;gap:8px;align-items:stretch}.copyrow input{flex:1;min-width:0}.copyrow .btn{white-space:nowrap}
 .fld.inline{flex-direction:row;align-items:center;gap:8px}
 .btn{border:1px solid var(--line2);border-radius:var(--r);padding:6px 13px;background:var(--surface);font-size:13.5px;font-weight:500;transition:border-color .15s,color .15s,background .15s}
 .btn:hover:not(:disabled){border-color:var(--accent);color:var(--accent)}
