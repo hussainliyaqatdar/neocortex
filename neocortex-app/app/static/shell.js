@@ -42,10 +42,20 @@ const mailNote = (how) => how === 'outbox' ? '<div class="notewarn">No email ser
 /* What happened to a set-password email. The link is only ever present for an invitation that was not emailed. */
 function deliveryHtml(x, email) {
   const said = { sent: `Email sent to ${email}.`, outbox: 'No email service is set up. The message was written to data/outbox.',
-    failed: 'The email could not be sent.', off: 'No email service is set up.' }[x.delivery] || '';
-  return `<div class="${x.delivery === 'sent' ? 'noteok' : 'notewarn'}">${esc(said)}</div>` + (x.link ? `<label class="fld">Invitation link
-    <input id="inv-link" readonly value="${esc(x.link)}"><span class="help">Works once, for 7 days. Send it only to ${esc(email)}.</span></label>` : '');
+    failed: `The email could not be sent. ${x.reason || ''}${x.link ? ' The account is ready: send them the link below yourself.' : ''}`,
+    off: 'No email service is set up.' }[x.delivery] || '';
+  return `<div class="${x.delivery === 'sent' ? 'noteok' : 'notewarn'}">${esc(said)}</div>` + (x.link ? linkBox(x.link, email) : '');
 }
+/* The one-time set-password link, with a button that copies it, so an admin can paste it into their own email or chat. */
+const linkBox = (link, email) => `<label class="fld">Invitation link
+    <span class="copyrow"><input id="inv-link" readonly value="${esc(link)}"><button type="button" class="btn" data-copy="#inv-link">Copy link</button></span>
+    <span class="help">Works once, for 7 days. Send it only to ${esc(email)}.</span></label>`;
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-copy]'); if (!b) return;
+  const input = document.querySelector(b.dataset.copy); if (!input) return;
+  try { await navigator.clipboard.writeText(input.value); } catch { input.focus(); input.select(); document.execCommand('copy'); }
+  const was = b.textContent; b.textContent = 'Copied'; toast('Link copied'); setTimeout(() => { b.textContent = was; }, 1800);
+});
 function inviteDrawer({ title, roles, post, done }) {
   const body = `<div class="formgrid"><label class="fld">Name *<input id="u-name" autocomplete="off"></label>
     <label class="fld">Work email *<input id="u-email" type="email" autocomplete="off"></label>
@@ -68,8 +78,10 @@ function statusSelect(u) {
   const on = u.status !== 'disabled';
   return `<label class="fld">Status<select id="p-status"><option value="active" ${on ? 'selected' : ''}>${u.status === 'invited' ? 'Invite pending' : 'Active'}</option><option value="disabled" ${on ? '' : 'selected'}>Disabled (signed out at once)</option></select></label>`;
 }
-const linkButton = (u) => u.status === 'disabled' ? '' : `<button class="btn" id="p-send" data-email="${esc(u.email)}">${u.status === 'invited' ? 'Send invitation again' : 'Send password reset email'}</button>`;
+const linkButton = (u) => u.status === 'disabled' ? '' : (u.status === 'invited' ? `<button class="btn" id="p-copy" data-email="${esc(u.email)}">Copy invitation link</button>` : '') + `<button class="btn" id="p-send" data-email="${esc(u.email)}">${u.status === 'invited' ? 'Send invitation again' : 'Send password reset email'}</button>`;
 function wireLinkButton(url) {
+  const c = $('#p-copy');
+  if (c) c.onclick = () => busy(c, 'Making link…', async () => { $('#p-link').innerHTML = linkBox((await api(url.replace(/send-link$/, 'invite-link'), { method: 'POST' })).link, c.dataset.email); });
   const b = $('#p-send'); if (!b) return;
   b.onclick = () => busy(b, 'Sending…', async () => { $('#p-link').innerHTML = deliveryHtml(await api(url, { method: 'POST' }), b.dataset.email); });
 }
